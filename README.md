@@ -32,7 +32,7 @@ Additions, Removals, and Edits to the Project
 
 This is a REST backend, not a web note editor. Swagger UI and the supplied API clients allow the service to be evaluated without a separate frontend. The primary deployment target is a single-server Docker Compose stack on Windows, Linux (Ubuntu) or macOS (Intel/Apple Silicon).
 
-**Qualification status:** source candidate, not a verified release. The host-side tests have passed; Docker startup, Rust compilation, live Rauthy registration and authenticated database-backed tests have not yet been executed successfully in the preparation environment. The first startup resolves a missing `Cargo.lock`; review and commit the generated lockfile before release qualification. No SMTP service, mailbox, cloud account, local Rust or local PostgreSQL installation is needed for the development setup.
+**Qualification status:** source candidate, not a verified release. The Intel macOS reviewer deployment demonstrated Rust release compilation, all database migrations, corrected Rauthy startup, readiness, and 127/127 live anonymous contract tests. Live registration, OIDC login, authenticated database-backed tests and production deployment still require qualification. The first startup resolves a missing `Cargo.lock`; review and commit the generated lockfile before release qualification. No SMTP service, mailbox, cloud account, local Rust or local PostgreSQL installation is needed for the development setup.
 
 ### Prerequisites
 
@@ -126,7 +126,35 @@ Use Rauthy's registration option in the browser login flow. Local accounts use e
 
 ### Authenticated success and sharing tests
 
-Use a **disposable local deployment**, not production or a tunnel to production. Register three ordinary test users (`alice@notes.invalid`, `bob@notes.invalid`, `charlie@notes.invalid`). The OIDC helper opens a browser where you can register or sign in, then prints only the access token to stdout for shell capture. Use separate browser profiles or sign out between each login to obtain distinct users.
+**Automated option (recommended for evaluation).** The headless browser drives Rauthy’s real local registration and password login screens, exchanges authorization codes with S256 PKCE, and obtains genuine bearer tokens. It needs no administrator login, SMTP service, or manually copied token. Install the test-only browser prerequisites once, preferably in a Python virtual environment. On Ubuntu/macOS:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r scripts/auto-auth-requirements.txt
+python -m playwright install chromium
+```
+
+On Windows PowerShell (no activation required):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r scripts/auto-auth-requirements.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
+```
+
+On Ubuntu, if Chromium system dependencies are missing, run `python -m playwright install --with-deps chromium` instead (may require sudo). Playwright and Chromium are test-only; they are not part of the running Notes services. After the one-shot startup, use the same Python environment to run:
+
+```sh
+python scripts/api-tests.py --test createNote --mode success --auto-auth
+python scripts/api-tests.py --collection Sharing --mode success --auto-auth
+python scripts/api-tests.py --series Sharing --series Revisions --mode both --auto-auth
+python scripts/api-tests.py --all --mode both --auto-auth --report test-results/auto-results.json
+```
+
+On Windows, replace `python` in these examples with `.\.venv\Scripts\python.exe`. Create the `test-results` directory first if needed. The combined suite executes 242 cases (115 protected operations twice and 12 public operations once). `--auto-auth` implies `--disposable` and only accepts the default development API origin (`http://127.0.0.1:8080`) with the fixed local Rauthy issuer. It generates new unique ordinary accounts under `notes.invalid` on demand (A, B, C); reauthenticates before token expiry, and keeps credentials only for the current run. A failed setup blocks dependent cases without stopping independent cases. No existing accounts are overwritten; fixtures and generated accounts remain in the disposable deployment for inspection. Do not point loopback ports at real data. The automation is a candidate until the live Rauthy browser run passes.
+
+**Manual alternative.** Use a **disposable local deployment**, not production or a tunnel to production. Register three ordinary test users (`alice@notes.invalid`, `bob@notes.invalid`, `charlie@notes.invalid`). The OIDC helper opens a browser where you can register or sign in, then prints only the access token to stdout for shell capture. Use separate browser profiles or sign out between each login to obtain distinct users.
 
 Ubuntu/macOS (run each token command separately and complete its browser login):
 
@@ -154,7 +182,7 @@ python scripts/api-tests.py --all --mode both --disposable --report test-results
 Remove-Item Env:NOTES_ACCESS_TOKEN_A, Env:NOTES_ACCESS_TOKEN_B, Env:NOTES_ACCESS_TOKEN_C
 ```
 
-`success` executes authenticated fixture cases and public routes; `both` runs both modes, with public routes once. A is required for authenticated tests, B for additional-user cases, C for third-recipient cases. Test resources are independently created for each case and may remain after testing. The runner will not intentionally purge user-supplied resource IDs. Tokens expire within five minutes; renew them before each longer run or divide testing into collections and repeat with fresh tokens. Expired tokens cause failures, not false passes. Automatic token refresh is not implemented. Use [API_TESTING.md](docs/API_TESTING.md) for all flags, and [API_CLIENTS.md](docs/API_CLIENTS.md) for Postman and Bruno.
+`success` executes authenticated fixture cases and public routes; `both` runs both modes, with public routes once. A is required for authenticated tests, B for additional-user cases, C for third-recipient cases. Test resources are independently created for each case and may remain after testing. The runner will not intentionally purge user-supplied resource IDs. Tokens expire within five minutes; renew them before each longer run or divide testing into collections and repeat with fresh tokens. Expired tokens cause failures, not false passes. The manual-token mode does not renew tokens; use `--auto-auth` for automatic PKCE reauthentication. Use [API_TESTING.md](docs/API_TESTING.md) for all flags, and [API_CLIENTS.md](docs/API_CLIENTS.md) for Postman and Bruno.
 
 ### Developer and qualification tests
 

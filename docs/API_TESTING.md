@@ -23,7 +23,33 @@ Collection and series are aliases for the same named group in Postman. Selectors
 
 All operations are actually requested over HTTP. Anonymous checks use syntactically valid placeholder IDs, no token; success cases create independent disposable data, assert expected status, request ID, response shape and selected semantic checks (note round-trip, search, binary download). This is operation-level coverage, not exhaustive adversarial or schema coverage. Use the SQL/Rust security regressions and two-user `api-workflow.py` separately for deeper behavioral checks.
 
-## Authenticated test setup
+## Automatic authenticated test setup
+
+Use only the disposable development deployment with `http://127.0.0.1:8080` and `http://localhost:8081/auth/v1/`. Install the optional test dependencies once using the same Python environment that will execute the runner:
+
+```sh
+python -m pip install -r scripts/auto-auth-requirements.txt
+python -m playwright install chromium
+```
+
+On Ubuntu, `python -m playwright install --with-deps chromium` installs missing system dependencies (may require sudo). See the README for virtual environments and Windows instructions. After `python3 scripts/stand-up.py`, run:
+
+```sh
+python scripts/api-tests.py --test createNote --mode success --auto-auth
+python scripts/api-tests.py --collection Sharing --mode success --auto-auth
+python scripts/api-tests.py --series Sharing --series Revisions --mode both --auto-auth
+python scripts/api-tests.py --all --mode both --auto-auth --report auto-results.json
+```
+
+There are 127 operations: 115 protected and 12 public. `both` executes 242 cases, not 254, because the public routes run once. The flag implies explicit disposable-data consent, rejects custom API origins and contract-only mode, and ignores manually supplied tokens. It provisions unique non-admin `api-test-<random>-a/b/c@notes.invalid` accounts as needed using Rauthy’s real registration page (including its native password policy and proof-of-work), with an isolated headless Chromium context per registration/login. No administrative API key, alternate OAuth grant, email verification, or backend authentication bypass is needed. The authorization-code flow uses S256 PKCE and a random state; the registered callback is intercepted in the browser. Discovery endpoints are fixed to the local issuer. The Notes identity and profile probes must accept the bearer token and identify distinct users; reauthentication must preserve the original actor. Tokens are cached only in memory and renewed via a fresh PKCE login when 60 seconds or less remain. The runner never retries a mutation after a failed response.
+
+Registration/login failures are reported as BLOCKED for dependent tests; unrelated anonymous cases continue. Fix the service or browser prerequisite, then run again with a new report filename. Do not enable Playwright debug or trace logging. Credentials and tokens are not written to reports or persistent browser profiles. The test run intentionally retains its newly created users and fixtures, including failed-case data, for inspection; no administrator privileges or automatic deletion of any accounts is introduced. Dispose of the isolated deployment deliberately when no longer needed. Do not use this on an existing real-data deployment or a loopback tunnel to production.
+
+Host checks: `python scripts/test-auto-auth.py` checks token lifecycle, identity invariants and failure handling without Playwright. With the optional dependencies installed, `python scripts/test-auto-auth.py --browser` additionally drives real Chromium against a synthetic local identity provider; this is not a live Rauthy test. The CI Compose job also runs the full suite against the real services. Live qualification is still required.
+
+Pinned UI references: [registration](https://github.com/sebadob/rauthy/blob/v0.38.3/frontend/src/routes/users/register/%2Bpage.svelte), [authorization](https://github.com/sebadob/rauthy/blob/v0.38.3/frontend/src/routes/oidc/authorize/%2Bpage.svelte).
+
+## Manual authenticated test setup
 
 Register three separate ordinary accounts using Rauthy's login page, e.g. `alice@notes.invalid`, `bob@notes.invalid`, `charlie@notes.invalid`. No email confirmation is required in the supplied configuration. Obtain each access token through the PKCE helper. Use separate browser profiles or sign out between logins; the helper does not override Rauthy's active browser session. In Bash:
 
@@ -45,7 +71,7 @@ $env:NOTES_ACCESS_TOKEN_C = python scripts/oidc-login.py
 python scripts/api-tests.py --all --mode both --disposable --report full-results.json
 ```
 
-The runner verifies distinct application user UUIDs when additional actors are needed. A is required for authenticated tests, B for team/share cases, C for adding a new recipient to an existing share. A can also be supplied as `NOTES_ACCESS_TOKEN`. Tokens last at most 300 seconds; reacquire before long runs or rerun groups with fresh tokens. Expired tokens are failures, not passes. No automatic credential refresh, password collection or token persistence is performed. Unset the environment variables after testing.
+The runner verifies distinct application user UUIDs when additional actors are needed. A is required for authenticated tests, B for team/share cases, C for adding a new recipient to an existing share. A can also be supplied as `NOTES_ACCESS_TOKEN`. Tokens last at most 300 seconds; reacquire before long runs or rerun groups with fresh tokens. Expired tokens are failures, not passes. Manual mode does not renew credentials or persist tokens; the optional auto-auth mode performs a fresh password login before token expiry. Unset the environment variables after testing.
 
 Authenticated fixtures are restricted to a loopback origin and require explicit `--disposable`. They create uniquely named resources and may update the test profile, change team roles, delete/purge test resources or upload test attachments. Never use real accounts or important data. Successful or failed fixtures are left for diagnosis, except those deleted by their own tests; stop and deliberately reset the disposable deployment if needed. No user-supplied note or collection IDs are purged by this runner. Do not run it against a loopback tunnel to production.
 

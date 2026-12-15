@@ -21,6 +21,7 @@ jobs:
       - run: python scripts/generate-api-clients.py --check
       - run: python scripts/test-api-clients.py
       - run: python scripts/test-api-tests.py
+      - run: python scripts/test-auto-auth.py
       - run: python scripts/test-stand-up.py
       - run: python scripts/test-backup-restore.py
       - run: python scripts/test-production-preflight.py
@@ -91,6 +92,21 @@ jobs:
           python -c 'import json; assert json.load(open("/tmp/notes-ready.json"))["error"]["code"] == "IDENTITY_NOT_READY"'
           docker compose start rauthy
           python scripts/check-identity-deployment.py
+      - name: Install optional authenticated test browser
+        run: |
+          python -m pip install -r scripts/auto-auth-requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Browser and real Rauthy authenticated API tests
+        run: |
+          python scripts/test-auto-auth.py --browser
+          python scripts/api-tests.py --all --mode both --auto-auth --docs-disabled --report auto-auth-results.json
+      - name: Upload authenticated test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-auth-results
+          path: auto-auth-results.json
+          if-no-files-found: ignore
       - name: Clean isolated CI project
         if: always()
         run: docker compose down --volumes --remove-orphans

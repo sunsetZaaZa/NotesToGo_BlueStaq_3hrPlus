@@ -29,7 +29,11 @@ docker compose -p notes-dev up -d --no-deps --force-recreate rauthy
 python3 scripts/stand-up.py
 ```
 
-The one-off configuration job atomically replaces the generated config in the existing volume and refuses a changed encryption key. The validation command uses the pinned Rauthy executable, not just a TOML parser. Inspect diagnostics privately: they may contain credentials. Stop if validation fails; do not delete volumes or regenerate secrets. For production, use the corresponding production Compose file, environment and project name, and plan a maintenance window. The corrected Rauthy startup and login have not yet been verified against the reported deployment.
+The one-off configuration job atomically replaces the generated config in the existing volume and refuses a changed encryption key. The validation command uses the pinned Rauthy executable, not just a TOML parser. Inspect diagnostics privately: they may contain credentials. Stop if validation fails; do not delete volumes or regenerate secrets. For production, use the corresponding production Compose file, environment and project name, and plan a maintenance window. The corrected Rauthy configuration passed the native validator and the development stack started successfully on the reported Intel macOS deployment; the 127 anonymous contract cases passed. Live account registration and login have not yet been verified.
+
+## Automated disposable accounts
+
+The optional `python scripts/api-tests.py --all --mode both --auto-auth` drives the pinned local Rauthy registration and authorization forms in headless Chromium, with fresh randomly named accounts, genuine PKCE code exchange, and automatic pre-expiry reauthentication. See [API_TESTING.md](API_TESTING.md) for installation, loopback restrictions, test selection, and limitations. No administrator API key, direct database writes, SMTP, or test-only authentication bypass is introduced. The live automated flow still requires verification.
 
 ## Native API and externally hosted Rauthy
 
