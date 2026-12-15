@@ -18,9 +18,9 @@ VOLUMES = ('postgres_data', 'rauthy_data', 'rauthy_config', 'attachment_data', '
 SECRETS = ('postgres_bootstrap_password', 'notes_runtime_password', 'notes_migrator_password', 'rauthy_db_password', 'rauthy_raft_secret', 'rauthy_api_secret', 'rauthy_encryption_key')
 FILES = {v + '.tar' for v in VOLUMES} | {'secret-' + s for s in SECRETS}
 IMAGES = ('postgres', 'rauthy')
-PROD_VOLUMES = VOLUMES + ('caddy_data', 'caddy_config')
+PROD_VOLUMES = VOLUMES + ('nginx_state',)
 PROD_SECRETS = SECRETS
-PROD_IMAGES = IMAGES + ('caddy',)
+PROD_IMAGES = IMAGES + ('nginx',)
 PROD_FILES = {v + '.tar' for v in PROD_VOLUMES} | {'secret-' + s for s in PROD_SECRETS} | {'production.env'}
 
 
@@ -66,8 +66,8 @@ def verify(directory):
     manifest = directory / 'manifest.json'
     require(regular(manifest) and manifest.stat().st_size <= 65536, 'Backup manifest missing or oversized')
     data = json.loads(manifest.read_text(encoding='utf-8'))
-    require(isinstance(data, dict) and (data.get('format'), data.get('mode')) in {(1,'cold-compose'),(3,'cold-compose-production')}, 'Unsupported backup format')
-    production = data['format'] == 3
+    require(isinstance(data, dict) and (data.get('format'), data.get('mode')) in {(1,'cold-compose'),(4,'cold-compose-production')}, 'Unsupported backup format')
+    production = data['format'] == 4
     files = PROD_FILES if production else FILES
     images = PROD_IMAGES if production else IMAGES
     require(isinstance(data.get('project'), str) and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,62}', data['project']), 'Invalid source project')
@@ -208,7 +208,7 @@ def backup(project, directory):
             out.flush()
             os.fsync(out.fileno())
     project.stopped()
-    manifest = {'format': 3 if project.production else 1, 'mode': 'cold-compose-production' if project.production else 'cold-compose', 'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    manifest = {'format': 4 if project.production else 1, 'mode': 'cold-compose-production' if project.production else 'cold-compose', 'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 'project': project.name, 'tree': tree, 'compose_sha256': digest(project.compose_file), 'images': images,
                 'files': {name: {'bytes': (directory / name).stat().st_size, 'sha256': digest(directory / name)} for name in sorted(project.file_names)}}
     with (directory / 'manifest.json').open('x', encoding='utf-8') as f:
@@ -224,7 +224,7 @@ def backup(project, directory):
 
 def restore(project, directory):
     manifest = verify(directory)
-    require(project.production == (manifest['format'] == 3), 'Backup and target deployment modes differ')
+    require(project.production == (manifest['format'] == 4), 'Backup and target deployment modes differ')
     require(project.name != manifest['project'], 'Restore requires a different isolated Compose project')
     require(source_tree() == manifest['tree'] and digest(project.compose_file) == manifest['compose_sha256'], 'Restore requires the exact committed source tree and Compose configuration')
     require(not project.containers() and not project.volumes() and not any(project.volume(v) in project.all_volumes() for v in project.volume_names), 'Restore target already exists; never overwrite')

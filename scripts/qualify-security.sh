@@ -13,7 +13,7 @@ services=(api postgres rauthy)
 if [[ $project == notes-prod-* ]]; then
   python3 scripts/production-preflight.py --project "$project"
   compose=(docker compose --env-file .env.production -f compose.production.yaml -p "$project")
-  services=(api postgres rauthy caddy)
+  services=(api postgres rauthy nginx)
 fi
 [[ ! -e "$out" && ! -L "$out" ]] || { echo 'Evidence directory must be new' >&2; exit 1; }
 mkdir -m 700 -- "$out"

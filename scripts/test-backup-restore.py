@@ -59,10 +59,15 @@ class BackupTests(unittest.TestCase):
                 make_tar(path)
             elif name == 'production.env':
                 path.write_text('\n'.join(k+'='+v for k,v in fixture.items())+'\n')
-        self.data.update(format=3,mode='cold-compose-production',project='notes-prod-source',images={s:'sha256:'+'d'*64 for s in b.PROD_IMAGES})
+        self.data.update(format=4,mode='cold-compose-production',project='notes-prod-source',images={s:'sha256:'+'d'*64 for s in b.PROD_IMAGES})
         self.data['files']={n:{'bytes':(self.root/n).stat().st_size,'sha256':b.digest(self.root/n)} for n in b.PROD_FILES}
         (self.root/'manifest.json').write_text(json.dumps(self.data))
         self.assertEqual(b.verify(self.root),self.data)
+        self.data['format']=3
+        (self.root/'manifest.json').write_text(json.dumps(self.data))
+        with self.assertRaises(ValueError): b.verify(self.root)
+        self.data['format']=4
+        (self.root/'manifest.json').write_text(json.dumps(self.data))
         target=b.Compose('other')
         with patch.object(target,'docker') as docker, self.assertRaises(ValueError): b.restore(target,self.root)
         docker.assert_not_called()
