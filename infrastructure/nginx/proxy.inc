@@ -1,0 +1,21 @@
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Forwarded-Port 443;
+# The sole edge proxy overwrites client-supplied forwarding metadata.
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Real-IP "";
+proxy_set_header Forwarded "";
+proxy_set_header X-Forwarded-User "";
+proxy_set_header X-Forwarded-Server "";
+proxy_set_header X-Forwarded-Prefix "";
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+proxy_connect_timeout 5s;
+proxy_read_timeout 150s;
+proxy_send_timeout 150s;
+proxy_request_buffering off;
+proxy_buffering off;
+proxy_next_upstream off;
+proxy_cache off;

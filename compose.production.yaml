@@ -156,26 +156,36 @@ services:
     security_opt:
     - no-new-privileges:true
     restart: 'no'
-  caddy:
-    image: caddy:2.11.9-alpine
+  nginx-state:
+    image: nginx:1.30.9-alpine
+    user: '0:0'
+    entrypoint: [/bin/sh, -ec]
+    command: ['mkdir -p /state/acme; chown 101:101 /state/acme; chmod 0700 /state/acme']
+    network_mode: none
+    volumes:
+    - nginx_state:/state
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    restart: 'no'
+  nginx:
+    image: nginx:1.30.9-alpine
+    user: '101:101'
+    entrypoint: [/bin/sh, /etc/nginx/notes/start.sh]
     environment:
       NOTES_API_HOST: ${NOTES_API_HOST:?required}
       NOTES_IDENTITY_HOST: ${NOTES_IDENTITY_HOST:?required}
     ports:
-    - 80:80
-    - 443:443
+    - '80:80/tcp'
+    - '443:443/tcp'
+    - '443:443/udp'
     volumes:
-    - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-    - type: volume
-      source: caddy_data
-      target: /data
-      volume:
-        nocopy: true
-    - type: volume
-      source: caddy_config
-      target: /config
-      volume:
-        nocopy: true
+    - ./infrastructure/nginx:/etc/nginx/notes:ro
+    - nginx_state:/var/cache/nginx
+    depends_on:
+      nginx-state:
+        condition: service_completed_successfully
     networks:
       public: {}
       api_edge:
@@ -184,16 +194,15 @@ services:
       identity_edge:
         ipv4_address: 172.30.219.2
     restart: unless-stopped
-    cap_drop:
-    - ALL
-    cap_add:
-    - NET_BIND_SERVICE
-    security_opt:
-    - no-new-privileges:true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: '0'
     read_only: true
     tmpfs:
-    - /tmp
-    stop_grace_period: 150s
+    - /tmp:uid=101,gid=101,mode=0700
+    stop_signal: SIGQUIT
+    stop_grace_period: 160s
 networks:
   public: {}
   api_edge:
@@ -212,8 +221,7 @@ volumes:
   migrator_secret: null
   rauthy_config: null
   rauthy_data: null
-  caddy_data: null
-  caddy_config: null
+  nginx_state: null
 secrets:
   postgres_bootstrap_password:
     file: ./secrets/postgres_bootstrap_password

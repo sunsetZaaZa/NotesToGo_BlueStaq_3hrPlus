@@ -1,0 +1,105 @@
+load_module /usr/lib/nginx/modules/ngx_http_acme_module.so;
+worker_processes 1;
+worker_shutdown_timeout 150s;
+pid /tmp/nginx.pid;
+error_log stderr warn;
+events { worker_connections 1024; }
+http {
+    access_log off;
+    server_tokens off;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    resolver_timeout 5s;
+    client_body_temp_path /tmp/client_body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    client_header_timeout 10s;
+    client_body_timeout 150s;
+    send_timeout 150s;
+    keepalive_timeout 60s;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_early_data off;
+    ssl_session_cache shared:TLS:1m;
+    ssl_session_tickets off;
+    quic_retry on;
+    http2 on;
+    http3 on;
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        '' close;
+    }
+    limit_req_zone $binary_remote_addr zone=api_rate:1m rate=30r/s;
+    limit_conn_zone $binary_remote_addr zone=api_conn:1m;
+    limit_req_status 429;
+    limit_conn_status 429;
+    acme_issuer letsencrypt {
+        uri https://acme-v02.api.letsencrypt.org/directory;
+        challenge http-01;
+        state_path /var/cache/nginx/acme;
+        ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        ssl_verify on;
+        accept_terms_of_service;
+    }
+    acme_shared_zone zone=acme_shared:1m;
+    # ACME HTTP-01 is handled by the module before the location redirect.
+    server {
+        listen 80 default_server;
+        server_name _;
+        location / { return 444; }
+    }
+    server {
+        listen 80;
+        server_name ${NOTES_API_HOST} ${NOTES_IDENTITY_HOST};
+        location / { return 308 https://$host$request_uri; }
+    }
+    server {
+        listen 443 ssl default_server;
+        listen 443 quic reuseport default_server;
+        server_name _;
+        ssl_reject_handshake on;
+        return 444;
+    }
+    server {
+        listen 443 ssl;
+        listen 443 quic;
+        server_name ${NOTES_API_HOST};
+        acme_certificate letsencrypt;
+        ssl_certificate $acme_certificate;
+        ssl_certificate_key $acme_certificate_key;
+        ssl_certificate_cache max=4;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Alt-Svc 'h3=":443"; ma=86400' always;
+        client_max_body_size 26m;
+        if ($host != ${NOTES_API_HOST}) { return 421; }
+        if ($ssl_server_name != ${NOTES_API_HOST}) { return 421; }
+        location / {
+            limit_req zone=api_rate burst=60 nodelay;
+            limit_conn api_conn 32;
+            set $backend api:8080;
+            proxy_pass http://$backend;
+            include /etc/nginx/notes/proxy.inc;
+        }
+    }
+    server {
+        listen 443 ssl;
+        listen 443 quic;
+        server_name ${NOTES_IDENTITY_HOST};
+        acme_certificate letsencrypt;
+        ssl_certificate $acme_certificate;
+        ssl_certificate_key $acme_certificate_key;
+        ssl_certificate_cache max=4;
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Alt-Svc 'h3=":443"; ma=86400' always;
+        client_max_body_size 4m;
+        if ($host != ${NOTES_IDENTITY_HOST}) { return 421; }
+        if ($ssl_server_name != ${NOTES_IDENTITY_HOST}) { return 421; }
+        location / {
+            set $backend rauthy:8080;
+            proxy_pass http://$backend;
+            include /etc/nginx/notes/proxy.inc;
+        }
+    }
+}
