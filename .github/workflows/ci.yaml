@@ -24,6 +24,7 @@ jobs:
       - run: python scripts/test-stand-up.py
       - run: python scripts/test-backup-restore.py
       - run: python scripts/test-production-preflight.py
+      - run: python scripts/test-nginx.py
       - run: python scripts/test-readme-guard.py
   native:
     strategy:
@@ -140,3 +141,8 @@ jobs:
       - name: Remove disposable test database
         if: always()
         run: docker rm -f notes-upgrade-db || true
+  nginx-config:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh scripts/check-nginx-image.sh

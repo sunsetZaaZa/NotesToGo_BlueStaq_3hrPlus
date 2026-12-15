@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import time
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -36,6 +38,7 @@ def check(api, identity):
     base='https://'+api; issuer='https://'+identity+'/auth/v1/'
     status,headers,data=request(issuer+'.well-known/openid-configuration')
     require(status==200 and headers.get('Strict-Transport-Security'), 'HTTPS discovery/HSTS failed')
+    require('h3=' in headers.get('Alt-Svc',''), 'Identity HTTP/3 advertisement missing')
     doc=json.loads(data)
     require(doc.get('issuer')==issuer and doc.get('authorization_endpoint')==issuer+'oidc/authorize' and doc.get('token_endpoint')==issuer+'oidc/token', 'Discovery issuer/endpoint mismatch')
     jwks=doc.get('jwks_uri','')
@@ -45,15 +48,31 @@ def check(api, identity):
     for path,state in (('/health/live','live'),('/health/ready','ready')):
         status,headers,data=request(base+path)
         require(status==200 and json.loads(data)=={'status':state} and headers.get('Strict-Transport-Security'), 'Health/HSTS failed')
+        require('h3=' in headers.get('Alt-Svc',''), 'API HTTP/3 advertisement missing')
     for headers in ({},{'Authorization':'Bearer invalid','X-Forwarded-User':'admin','X-Real-IP':'127.0.0.1'}):
         status,resp,_=request(base+'/api/v1/identity',headers)
         require(status==401 and resp.get('WWW-Authenticate')=='Bearer', 'Authentication boundary failed')
     for path in ('/docs','/docs/','/openapi.json'):
         require(request(base+path)[0]==404,'Production docs must not be public')
 
+def check_http3(api, identity):
+    # Never allow fallback or insecure trust. An advertisement alone is not QUIC evidence.
+    version = subprocess.run(['curl','--version'],capture_output=True,text=True,check=True).stdout
+    require(any('HTTP3' in line.split() for line in version.splitlines() if line.startswith('Features:')), 'curl lacks HTTP3 support')
+    issuer='https://'+identity+'/auth/v1/'
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'body'
+        for url, expected in [('https://'+api+'/health/ready',{'status':'ready'}),(issuer+'.well-known/openid-configuration',None)]:
+            result=subprocess.run(['curl','--disable','--noproxy','*','--http3-only','--fail','--silent','--show-error','--max-time','20','--max-filesize','262144','--output',str(path),'--write-out','%{http_version}',url],capture_output=True,text=True)
+            require(result.returncode==0 and result.stdout.strip()=='3', 'HTTP/3-only probe failed')
+            data=json.loads(path.read_bytes())
+            require(data==expected if expected is not None else data.get('issuer')==issuer, 'HTTP/3 response mismatch')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--api-host',required=True);parser.add_argument('--identity-host',required=True)
+    parser.add_argument('--require-http3',action='store_true',help='Require real QUIC requests using HTTP3-capable curl')
     args=parser.parse_args()
     if not p.hostname(args.api_host) or not p.hostname(args.identity_host) or args.api_host==args.identity_host:
         parser.error('Require distinct public hostnames')
@@ -61,7 +80,14 @@ def main():
     while True:
         try:
             check(args.api_host,args.identity_host)
-            print('PASS: HTTPS, HTTP redirects, canonical discovery/JWKS, health, auth denial and private docs (not login qualification)');return 0
+            print('PASS: HTTPS, redirects, canonical discovery/JWKS, health, auth denial, private docs and Alt-Svc (not QUIC or login qualification)')
+            if args.require_http3:
+                try:
+                    check_http3(args.api_host,args.identity_host)
+                except (OSError,ValueError,subprocess.CalledProcessError):
+                    print('FAIL or blocked: HTTP/3-only probe (requires HTTP3-capable curl and reachable UDP 443)');return 1
+                print('PASS: actual HTTP/3-only API and identity requests')
+            return 0
         except (OSError,ValueError,KeyError,TypeError):
             if time.monotonic()>=deadline:
                 print('FAIL: production HTTPS smoke; inspect the deployment privately');return 1
