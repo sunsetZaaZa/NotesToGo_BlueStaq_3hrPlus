@@ -10,3 +10,5 @@ Status: implementation candidate; runtime verification pending.
 - Keep the original 15-PR plan. A 10-PR consolidation was suggested but not expressly selected; NOTE-01 scope is identical. All future milestones retain the agreed functionality and qualification gates.
 - Native config is read from process environment, not silently loaded from a dotenv file. Compose `.env` is used for host port interpolation only. Native and container execution use the same Rust source.
 - Dependency and image choices are candidate pins, not audited or verified. Pin image digests after actual image manifest resolution, and check transitive dependencies/advisories after generating the lockfile.
+
+Superseded for production proxy selection by NOTE-15-NGINX; see [production deployment](../PRODUCTION.md). Historical foundation record retained.

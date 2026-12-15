@@ -70,7 +70,7 @@ To roll back, stop the failing upgraded deployment and preserve its data separat
 
 ## Production profile addendum (NOTE-15, unqualified)
 
-The default backup format (1) remains supported for development. The explicit `--production` flag requires a `notes-prod-*` project and selects `compose.production.yaml`, `.env.production` and format 3. It includes the existing six volumes plus `caddy_data` and `caddy_config`, the seven secret files, and the literal production environment. The checksums include all these files and the exact PostgreSQL, Rauthy and Caddy image IDs. Production restore refuses development backups or existing target projects and does not start containers. Use a separate isolated host (retain issuer/domain, prevent real DNS and outbound ACME contact during rehearsal). Caddy state contains private certificate keys. Encrypt and authenticate the off-host backup independently.
+The default backup format (1) remains supported for development. The explicit `--production` flag requires a `notes-prod-*` project and selects `compose.production.yaml`, `.env.production` and format 4. It includes the existing six volumes plus `nginx_state`, the seven secret files, and the literal production environment. The checksums include all these files and the exact PostgreSQL, Rauthy and NGINX image IDs. Production restore refuses development backups or existing target projects and does not start containers. Use a separate isolated host (retain issuer/domain, prevent real DNS and outbound ACME contact during rehearsal). NGINX ACME state contains private certificate keys. Encrypt and authenticate the off-host backup independently.
 
 ```sh
 docker compose --env-file .env.production -f compose.production.yaml -p notes-prod-staging stop
@@ -80,4 +80,4 @@ python3 scripts/backup-restore.py verify --directory backups/production-cold-001
 python3 scripts/backup-restore.py restore --production --project notes-prod-restored --directory /private/production-cold-001 --confirm-isolated
 ```
 
-Format 2 backups containing SMTP configuration must be verified and restored with their original NOTE-15 checkout, not this tool. No production live backup/restore has been run. Fixed proxy subnet requires a separate isolated Docker host for restore if the original network exists. Review [PRODUCTION.md](PRODUCTION.md) and rehearse with disposable staging domains before relying on this.
+Legacy format 2 (SMTP) and format 3 (Caddy) production backups must be verified and restored with their exact original checkout and images, not this tool. Format 4 deliberately rejects them rather than misinterpreting their certificate state. Development format 1 is unchanged. No production live backup/restore has been run. Fixed proxy subnet requires a separate isolated Docker host for restore if the original network exists. Review [PRODUCTION.md](PRODUCTION.md) and rehearse with disposable staging domains before relying on this.

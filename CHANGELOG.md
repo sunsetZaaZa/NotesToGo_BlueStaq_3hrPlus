@@ -1,5 +1,11 @@
 # Changelog
 
+## NOTE-15-NGINX candidate (unqualified)
+
+- Replace Caddy with non-root single-worker NGINX, HTTP/3/QUIC on UDP 443, TCP fallback, native ACME, and streaming proxy rules.
+- Preserve no-mail identity, API, database and development startup. Version production backup to format 4, qualify the exact edge image and require actual QUIC for the HTTP/3 gate.
+- Local TLS/HTTP/1.1/2 proxy test passed; production image, ACME, live HTTP/3 and footprint benchmarks remain unverified.
+
 ## NOTE-15 candidate (unqualified)
 
 - Add standalone production Compose, Caddy HTTPS, strict production configuration and TLS-authenticated SMTP.

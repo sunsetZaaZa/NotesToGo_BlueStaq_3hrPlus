@@ -16,7 +16,7 @@
 | GCE VM | NOT RUN | NOT RUN | NOT RUN |
 | Physical Linux host | NOT RUN | NOT RUN | NOT RUN |
 
-Actual implementation environment: Linux x86_64 container, Python 3.13.5; no Rustup/Rust/Cargo, Docker, psql, Caddy or Trivy. Host tests do not establish Ubuntu native or Compose support. CI matrix for native Ubuntu/Windows/Intel/ARM macOS and database suites is prepared, not executed here. The separate manually dispatched image workflow builds/export OCI candidates for linux/amd64 and linux/arm64 and checksums them, not production releases. Runtime smoke tests on native architectures are mandatory even if a cross-build succeeds.
+Actual implementation environment: Linux x86_64 container, Python 3.13.5; no Rustup/Rust/Cargo, Docker, psql or Trivy; the follow-up has local NGINX 1.26.3 but not the pinned image. Host tests do not establish Ubuntu native or Compose support. CI matrix for native Ubuntu/Windows/Intel/ARM macOS and database suites is prepared, not executed here. The separate manually dispatched image workflow builds/export OCI candidates for linux/amd64 and linux/arm64 and checksums them, not production releases. Runtime smoke tests on native architectures are mandatory even if a cross-build succeeds.
 
 ## Mandatory qualification gates
 
@@ -30,6 +30,7 @@ Actual implementation environment: Linux x86_64 container, Python 3.13.5; no Rus
 | Search performance | 10k notes/1k collections fixture, query plans and latency | NOT RUN |
 | Attachments/crash recovery | integration tests, kill/restart interrupted publication, persistent restart and actual file checks | NOT RUN |
 | Production profile | `python scripts/production-preflight.py --project notes-prod-staging`; `docker compose ... config`, `up`, external `check-production-https.py` | input host tests only; live BLOCKED |
+| NGINX / HTTP/3 | `sh scripts/check-nginx-image.sh`; external `check-production-https.py --require-http3`; ACME issuance/renewal and persistence; no HTTP/2 fallback | native TLS stub tests passed; pinned image and live QUIC NOT RUN |
 | TLS/local registration | valid public certs, redirects, internal OIDC canonical route, Rauthy direct-password signup without mail and trusted-proxy spoof tests | NOT RUN |
 | Runtime isolation | inspect resolved Compose and host ports, no DB/API/Rauthy host ports; verify least privileges/network isolation | NOT RUN |
 | Image architecture | manually dispatch `.github/workflows/candidate-images.yaml`; validate actual manifest/IDs, native start on AMD64 and ARM64 | NOT RUN |
