@@ -11,6 +11,8 @@ import time
 import uuid
 from collections import Counter
 from urllib.parse import quote, urlsplit
+from auto_auth import AutoAuth, AuthUnavailable, API_BASE
+from contextlib import nullcontext
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('api_example',ROOT/'scripts/api-example.py')
@@ -85,7 +87,8 @@ class Fixture:
         self.file=tmp/'fixture.txt';self.file.write_bytes(FIXTURE_BYTES)
         self.users={}
     def token(self,actor):
-        value=self.tokens.get(actor)
+        try: value=self.tokens.get(actor)
+        except AuthUnavailable as e: raise Blocked(str(e)) from None
         if not value: raise Blocked('Set NOTES_ACCESS_TOKEN_'+actor+' for a disposable Rauthy user')
         return value
     def req(self,method,path,actor='A',expected=(200,),**kw):
@@ -233,7 +236,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--list',action='store_true');p.add_argument('--test',action='append',default=[],metavar='OPERATION');p.add_argument('--collection','--series',action='append',default=[],metavar='NAME');p.add_argument('--all',action='store_true')
     p.add_argument('--mode',choices=['contract','success','both'],default='contract',help='contract = public/anonymous tests; success = isolated authenticated fixtures; both = both')
-    p.add_argument('--disposable',action='store_true',help='Required for authenticated success tests; creates/modifies disposable data')
+    p.add_argument('--disposable',action='store_true',help='Required for manual authenticated tests; creates/modifies disposable data')
+    p.add_argument('--auto-auth',action='store_true',help='Create disposable local accounts and obtain/renew real PKCE tokens (implies --disposable)')
     p.add_argument('--docs-disabled',action='store_true',help='Expect 404 for documentation operations')
     p.add_argument('--timeout',type=int,default=20);p.add_argument('--report',type=Path,help='Write a NEW JSON report without secrets')
     a=p.parse_args()
@@ -245,14 +249,18 @@ def main():
         if not selected:raise ValueError('Choose --test, --collection/--series or --all (see --list)')
         if not 1<=a.timeout<=150:raise ValueError('Timeout must be 1–150 seconds per HTTP request')
         base=api.base_url(os.environ.get('NOTES_BASE_URL','http://127.0.0.1:8080'))
+        if a.auto_auth and (a.mode=='contract' or base!=API_BASE):
+            raise ValueError('--auto-auth requires success/both and the default local development origin')
         if a.mode!='contract' and any(OPS[k]['authenticated'] for k in selected):
-            if not a.disposable or urlsplit(base).hostname not in ('127.0.0.1','localhost','::1'):
+            if not (a.disposable or a.auto_auth) or urlsplit(base).hostname not in ('127.0.0.1','localhost','::1'):
                 raise ValueError('Authenticated fixture tests require --disposable and loopback; never run them on real data')
         if a.report and (a.report.exists() or a.report.is_symlink()):raise ValueError('Report must be a new file')
     except ValueError as e:p.error(str(e))
     tokens={key:os.environ.get('NOTES_ACCESS_TOKEN_'+key) for key in 'ABC'}
     tokens['A']=tokens['A'] or os.environ.get('NOTES_ACCESS_TOKEN')
-    results=suite(Client(base,a.timeout),selected,a.mode,tokens,a.docs_disabled,emit=lambda line: print(line,flush=True))
+    provider=AutoAuth(emit=lambda line: print(line,flush=True)) if a.auto_auth else nullcontext(tokens)
+    with provider as active_tokens:
+        results=suite(Client(base,a.timeout),selected,a.mode,active_tokens,a.docs_disabled,emit=lambda line: print(line,flush=True))
     counts=Counter(x['status'] for x in results)
     print(f'TOTAL {len(results)} | PASS {counts["PASS"]} | FAIL {counts["FAIL"]} | BLOCKED {counts["BLOCKED"]}')
     if a.report:
