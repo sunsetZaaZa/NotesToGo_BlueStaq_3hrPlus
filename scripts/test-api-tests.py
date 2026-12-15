@@ -5,9 +5,13 @@ import json
 import threading
 import unittest
 import uuid
+import subprocess
+import sys
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from unittest.mock import Mock
 
 spec=importlib.util.spec_from_file_location('runner',Path(__file__).with_name('api-tests.py'))
 r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
@@ -50,6 +54,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(results),127+sum(x['authenticated'] for x in r.OPS.values()))
         self.assertEqual(results[0]['status'],'FAIL');self.assertEqual(results[0]['detail'],'ArithmeticError during request or fixture')
         self.assertEqual(sum(x['status']=='BLOCKED' for x in results),sum(x['authenticated'] for x in r.OPS.values()))
+    def test_auto_auth_failure_is_blocked_and_contract_continues(self):
+        tokens=Mock();tokens.get.side_effect=r.AuthUnavailable('Provision failed')
+        def run(client,ident,mode,provider,disabled):
+            if mode=='success':
+                r.Fixture(client,provider,Path(directory)).token('A')
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            results=r.suite(None,['getProfile','getLiveness'],'both',tokens,False,execute_one=run,emit=lambda _:None)
+        self.assertEqual([x['status'] for x in results],['PASS','BLOCKED','PASS'])
+        self.assertEqual(results[1]['detail'],'Provision failed')
+
+    def test_auto_auth_origin_guard(self):
+        for base in ('https://example.invalid','http://localhost:8080','http://127.0.0.1:8082'):
+            result=subprocess.run([sys.executable,str(Path(__file__).with_name('api-tests.py')),'--test','getProfile','--mode','success','--auto-auth'],env={**os.environ,'NOTES_BASE_URL':base},capture_output=True,text=True)
+            self.assertEqual(result.returncode,2)
+            self.assertIn('default local development origin',result.stderr)
+
     def test_missing_token(self):
         result=r.suite(None,['getProfile'],'success',{},False,emit=lambda _:None)
         self.assertEqual(result[0]['status'],'BLOCKED')
