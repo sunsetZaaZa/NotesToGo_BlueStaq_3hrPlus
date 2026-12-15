@@ -67,6 +67,9 @@ admin_email = '$NOTES_ADMIN_EMAIL'
 enable = true
 domain_restriction = ['notes.invalid']
 danger_reg_acc_init_immediate = true
+reject_plus_subaddressing = true
+[user_values]
+self_service_email_change_deny = true
 [dynamic_clients]
 enable = false
 [ephemeral_clients]
