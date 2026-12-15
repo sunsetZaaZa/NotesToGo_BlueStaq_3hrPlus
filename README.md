@@ -32,16 +32,178 @@ Additions, Removals, and Edits to the Project
 
 This is a REST backend, not a web note editor. Swagger UI and the supplied API clients allow the service to be evaluated without a separate frontend. The primary deployment target is a single-server Docker Compose stack on Windows, Linux (Ubuntu) or macOS (Intel/Apple Silicon).
 
-**Qualification status:** source candidate, not a verified release. The Intel macOS reviewer deployment demonstrated Rust release compilation, all database migrations, corrected Rauthy startup, readiness, and 127/127 live anonymous contract tests. Live registration, OIDC login, authenticated database-backed tests and production deployment still require qualification. The first startup resolves a missing `Cargo.lock`; review and commit the generated lockfile before release qualification. No SMTP service, mailbox, cloud account, local Rust or local PostgreSQL installation is needed for the development setup.
+**Qualification status:** locally verified development candidate, not a qualified production release. On December 15, 2026, the Intel macOS development deployment demonstrated Rust release compilation, all database migrations, corrected Rauthy startup, readiness, 127/127 live contract tests and 242/242 combined live tests (115 authenticated cases and 127 contract cases), including REST provisioning of three disposable accounts and genuine OIDC PKCE login. Windows, Linux, Apple Silicon, extended token renewal, live backup/restore and production HTTPS/HTTP/3 still require runtime qualification. The first startup resolves a missing `Cargo.lock`; review and commit the generated lockfile before release qualification. No SMTP service, mailbox, cloud account, local Rust or local PostgreSQL installation is needed for the development setup.
 
 ### Prerequisites
 
-- Git (or GitHub Desktop) and a normal clone of this repository, with `main` checked out.
-- Docker Engine with Compose v2 on Ubuntu, or Docker Desktop running Linux containers on Windows/macOS. Start Docker before running the commands.
-- Python 3.10 or newer (3.12 recommended) and cURL. On Windows use `python` and `curl.exe`; on Ubuntu/macOS use `python3` and `curl`.
-- Internet access on the first run for the pinned base images and Rust dependencies. Ports 8080 and 8081 must be available on loopback; 8765 is used temporarily by the browser login helper.
+| Requirement | Docker evaluation (recommended) | Optional native API development |
+|---|---|---|
+| Git | Required to clone; GitHub Desktop is optional | Required |
+| Python | 3.10+ for basic scripts; 3.12 recommended for all tests | Same |
+| cURL | Required for deployment/probe tooling and examples | Same |
+| Docker | Local Linux-container engine and `docker compose` plugin (v2 or compatible newer release) | Optional if dependencies are provisioned separately |
+| Playwright + Chromium | Only for `--auto-auth`; install from the pinned test requirements | Only for `--auto-auth` |
+| Rust / Cargo / compiler | Not required on host; build runs in Rust 1.95.0 container | Required, see [native execution](#installation-and-native-execution) |
+| PostgreSQL / Rauthy / NGINX | Supplied by Compose (NGINX in production only) | Provision PostgreSQL and Rauthy separately for database-backed/authenticated execution |
 
-Open a terminal in the cloned repository root (the directory containing `README.md`, `compose.yaml` and `scripts/`). All commands below assume that working directory.
+Use a supported 64-bit operating system and native CPU architecture. Allow enough free disk space for base images, build layers, database volumes and Chromium; as a planning starting point, allocate at least 4 GiB RAM to Docker Desktop (more if builds run out of memory) and 15 GiB free disk. These are suggestions, not measured minimums. Internet access is needed for the initial image pulls, Rust dependency resolution and optional browser installation. Local ports 8080 (API), 8081 (Rauthy) and 8765 (temporary OIDC callback) must be free. No SMTP, real email address, Node.js, cloud account or separate host database is needed for Compose evaluation.
+
+## Local host environment setup
+
+Choose **one** operating system below. Install the prerequisites on the host, not inside the Notes containers. Existing installations can be reused if the verification commands pass. The following steps target supported macOS releases, Ubuntu 24.04 LTS and Windows 11; see vendor requirements for other versions and architectures. Use a local Docker context, not a remote daemon or a tunnel to production.
+
+### macOS (Mac OS X), Intel and Apple Silicon
+
+1. Open Terminal and identify the CPU architecture:
+
+   ```sh
+   uname -m
+   ```
+
+   `x86_64` means Intel; `arm64` means Apple Silicon. Use the corresponding Docker Desktop download from the [official macOS installation page](https://docs.docker.com/desktop/setup/install/mac-install/). Check compatibility with your macOS version before installing. Open the downloaded DMG, copy Docker to Applications, launch Docker Desktop, complete its setup and wait for the engine to start. No separate Compose installation is necessary.
+
+2. Install Git using Apple's Command Line Tools (also needed for optional native Rust builds):
+
+   ```sh
+   xcode-select --install
+   ```
+
+   Skip if already installed. Alternatively, use [Git's macOS installation instructions](https://git-scm.com/install/mac.html) or GitHub Desktop. macOS supplies cURL.
+
+3. Install a supported Python 3 from [python.org for macOS](https://www.python.org/downloads/macos/), using a current compatible installer (3.13 is also suitable), or install Python through an existing Homebrew installation. Open a new Terminal and verify `python3` is the intended version, not an older system interpreter. If using an explicitly versioned Python executable, use that same executable wherever `python3` appears below.
+
+4. Verify the host tools and Linux-container runtime:
+
+   ```sh
+   git --version
+   python3 --version
+   python3 -m pip --version
+   curl --version
+   docker version
+   docker compose version
+   docker info --format '{{.OSType}}/{{.Architecture}}'
+   docker run --rm hello-world
+   ```
+
+   The engine OS should be `linux`. On Intel expect `x86_64`/`amd64`; on Apple Silicon expect `aarch64`/`arm64`. Use the native Docker installation rather than forcing cross-architecture emulation.
+
+### Linux (Ubuntu 24.04 LTS, x86-64 or ARM64)
+
+Use Docker Engine directly on Linux; Docker Desktop is not required. For Debian, Fedora or other distributions use the matching [Docker Engine installation guide](https://docs.docker.com/engine/install/) and your distribution's package manager instead of the Ubuntu-specific commands. The following is for a fresh Ubuntu host. If Docker is already installed, verify it first; do not uninstall a working engine or remove its data.
+
+Install the host tools:
+
+```sh
+sudo apt update
+sudo apt install -y git python3 python3-pip python3-venv curl ca-certificates
+```
+
+Install Docker Engine and the Compose plugin using [Docker's Ubuntu repository instructions](https://docs.docker.com/engine/install/ubuntu/). If conflicting Docker/containerd packages are installed, review that guide before changing them. For a fresh host, configure the signed repository and install:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF_DOCKER
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF_DOCKER
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+```
+
+The startup script invokes `docker` without `sudo`. On a trusted personal development host using the standard Docker daemon, grant your account Docker access:
+
+```sh
+sudo usermod -aG docker "$USER"
+```
+
+Log out and back in before proceeding. **Docker group membership grants root-equivalent privileges.** On a managed or shared host, obtain approved access from the administrator instead. See [Docker's Linux post-installation guidance](https://docs.docker.com/engine/install/linux-postinstall/). Do not change the Docker socket to world-writable or run the entire Notes startup script as root.
+
+```sh
+git --version
+python3 --version
+python3 -m pip --version
+curl --version
+docker version
+docker compose version
+docker info --format '{{.OSType}}/{{.Architecture}}'
+docker run --rm hello-world
+```
+
+The Docker server should report Linux and the correct native architecture. For headless Chromium, the optional test setup below installs its required system libraries on Ubuntu.
+
+### Windows 11 (64-bit, PowerShell)
+
+Use Docker Desktop with the WSL 2 backend and **Linux containers**. Run the project commands in Windows PowerShell; running the Python scripts inside WSL is not required. Confirm virtualization is enabled in the machine's firmware and your Windows version meets [Docker Desktop's Windows requirements](https://docs.docker.com/desktop/setup/install/windows-install/).
+
+1. In an administrator PowerShell, enable WSL 2 if it is not already installed:
+
+   ```powershell
+   wsl --install
+   ```
+
+   Restart Windows if requested, finish WSL setup, then run:
+
+   ```powershell
+   wsl --update
+   wsl --status
+   wsl --version
+   ```
+
+   See [Microsoft's WSL setup guide](https://learn.microsoft.com/windows/wsl/install) for existing WSL installations or troubleshooting.
+
+2. Install [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), selecting the installer matching your architecture. Launch it, select the WSL 2 backend and ensure it is running Linux containers. Compose is included. Review Docker Desktop licensing requirements for your organization; this project does not require a paid Docker service.
+
+3. Install [Git for Windows](https://git-scm.com/download/win) (or GitHub Desktop) and a supported Python 3 from [python.org for Windows](https://www.python.org/downloads/windows/). For a traditional Python installer, enable the option to add Python to PATH; for the Python install manager, follow its runtime installation instructions and ensure `python` launches the selected runtime. Prefer a stable 3.12 or 3.13 interpreter. Modern Windows includes `curl.exe`.
+
+   Optional Git installation with Windows Package Manager:
+
+   ```powershell
+   winget install --id Git.Git -e --source winget
+   ```
+
+4. Close and reopen a normal (non-administrator) PowerShell and verify:
+
+   ```powershell
+   git --version
+   python --version
+   python -m pip --version
+   curl.exe --version
+   docker version
+   docker compose version
+   docker info --format '{{.OSType}}/{{.Architecture}}'
+   docker run --rm hello-world
+   ```
+
+   If `python` is unavailable but `py` works, select/install the intended Python runtime and fix PATH, or substitute `py -3` for the initial `python` commands. Use `curl.exe` rather than the PowerShell `curl` alias. If Docker reports Windows containers or cannot connect to the engine, open Docker Desktop and correct its backend before continuing.
+
+### Clone and prepare the repository (all platforms)
+
+Clone the actual GitHub repository using GitHub Desktop or the command below, replacing `REPOSITORY_URL` with its real clone URL (no repository URL is assumed here):
+
+```sh
+git clone REPOSITORY_URL
+cd notes-service
+```
+
+If the clone has another directory name, `cd` into that directory instead. If the repository has already been cloned, use the existing checkout. Check that `main` is selected and that you are in the directory containing `README.md`, `compose.yaml` and `scripts/`:
+
+```sh
+git switch main
+git status --short --branch
+```
+
+Do not reinitialize Git, replace `.git`, or overwrite any locally generated `Cargo.lock` or `secrets/`. A first development startup can generate the lockfile using Docker; subsequent starts reuse it. Review and commit the lockfile for reproducible reviewer builds. The distributed source snapshot does not contain the lockfile generated on the Intel Mac during testing.
+
+For the full automated authenticated suite, follow the [test-only Python and browser installation](#authenticated-success-and-sharing-tests) below. You can run anonymous contract tests without installing Playwright or Chromium. On Linux keep the virtual environment in the checkout to avoid changing the distribution's Python packages. On Windows the examples use the virtual environment's `python.exe` directly, avoiding changes to PowerShell execution policy. Test reports belong in the ignored `test-results/` directory.
+
+Proceed to the one-command startup and then the API tests. If Docker is unavailable, start Docker Desktop or the Linux daemon; if a port is occupied, stop the conflicting local service or follow the existing `NOTES_HOST_PORT` instructions. Automated authentication requires the default local API and Rauthy ports, and does not support a custom API origin. Never publish these HTTP-only development endpoints to the network.
 
 ## Docker Compose (primary deployment target): one command
 
@@ -57,7 +219,7 @@ Windows PowerShell:
 python scripts/stand-up.py
 ```
 
-The script uses the `notes-dev` Compose project, resolves a missing `Cargo.lock` in a pinned Rust container, initializes secrets without replacing existing ones, builds the service, initializes both PostgreSQL databases, applies the 28 Notes migrations, starts Rauthy and the API, then probes OIDC discovery, signing keys, liveness, readiness and anonymous access denial. These steps are intended behavior; the live stack remains unqualified. It exits nonzero if a step fails and does not delete data volumes.
+The script uses the `notes-dev` Compose project, resolves a missing `Cargo.lock` in a pinned Rust container, initializes secrets without replacing existing ones, builds the service, initializes both PostgreSQL databases, applies the 28 Notes migrations, starts Rauthy and the API, then probes OIDC discovery, signing keys, liveness, readiness and anonymous access denial. These steps have passed on the Intel macOS development deployment; other host platforms and production remain unqualified. It exits nonzero if a step fails and does not delete data volumes.
 
 | Service | Local URL |
 |---|---|
@@ -126,13 +288,22 @@ Use the automated registration option below for disposable testing. Rauthy 0.38.
 
 ### Authenticated success and sharing tests
 
-**Automated option (recommended for evaluation).** The runner registers disposable users through Rauthy’s real local REST API, solves its server-issued proof of work, then uses a headless browser for password login and exchanges authorization codes with S256 PKCE to obtain genuine bearer tokens. It needs no administrator login, SMTP service, or manually copied token. Install the test-only browser prerequisites once, preferably in a Python virtual environment. On Ubuntu/macOS:
+**Automated option (recommended for evaluation).** The runner registers disposable users through Rauthy’s real local REST API, solves its server-issued proof of work, then uses a headless browser for password login and exchanges authorization codes with S256 PKCE to obtain genuine bearer tokens. It needs no administrator login, SMTP service, or manually copied token. Install the test-only browser prerequisites once in a Python virtual environment. Run the commands from the cloned repository root. On macOS:
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r scripts/auto-auth-requirements.txt
 python -m playwright install chromium
+```
+
+On Ubuntu (browser download plus system dependencies; the dependency installer may request sudo):
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r scripts/auto-auth-requirements.txt
+python -m playwright install --with-deps chromium
 ```
 
 On Windows PowerShell (no activation required):
@@ -143,18 +314,28 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
-On Ubuntu, if Chromium system dependencies are missing, run `python -m playwright install --with-deps chromium` instead (may require sudo). Playwright and Chromium are test-only; they are not part of the running Notes services. After the one-shot startup, use the same Python environment to run:
+See [Playwright browser installation](https://playwright.dev/python/docs/browsers) for supported hosts and troubleshooting. Playwright and Chromium are test-only; they are not part of the running Notes services. After the one-shot startup, use the same Python environment to run:
 
 ```sh
+mkdir -p test-results
+python scripts/api-tests.py --test getIdentity --mode success --auto-auth
 python scripts/api-tests.py --test createNote --mode success --auto-auth
 python scripts/api-tests.py --collection Sharing --mode success --auto-auth
 python scripts/api-tests.py --series Sharing --series Revisions --mode both --auto-auth
 python scripts/api-tests.py --all --mode both --auto-auth --report test-results/auto-results.json
 ```
 
-On Windows, replace `python` in these examples with `.\.venv\Scripts\python.exe`. Create the `test-results` directory first if needed. The combined suite executes 242 cases (115 protected operations twice and 12 public operations once). `--auto-auth` implies `--disposable` and only accepts the default development API origin (`http://127.0.0.1:8080`) with the fixed local Rauthy issuer. It generates new unique ordinary accounts under `notes.invalid` on demand (A, B, C); reauthenticates before token expiry, and keeps credentials only for the current run. A failed setup blocks dependent cases without stopping independent cases. No existing accounts are overwritten; fixtures and generated accounts remain in the disposable deployment for inspection. Do not point loopback ports at real data. The automation is a candidate until the live Rauthy registration API and browser login run pass. Rauthy 0.38.3’s manual registration page can display a Svelte 500 error; automated registration no longer depends on that page.
+On Windows PowerShell, the equivalent end-to-end commands are:
 
-**Manual alternative.** Use a **disposable local deployment**, not production or a tunnel to production. Register three ordinary test users (`alice@notes.invalid`, `bob@notes.invalid`, `charlie@notes.invalid`). The OIDC helper opens a browser where you can register or sign in, then prints only the access token to stdout for shell capture. Use separate browser profiles or sign out between each login to obtain distinct users.
+```powershell
+New-Item -ItemType Directory -Force test-results | Out-Null
+.\.venv\Scripts\python.exe scripts/api-tests.py --test getIdentity --mode success --auto-auth
+.\.venv\Scripts\python.exe scripts/api-tests.py --all --mode both --auto-auth --report test-results/auto-results.json
+```
+
+Use `.\.venv\Scripts\python.exe` for any other selected test commands. The combined suite executes 242 cases (115 protected operations twice and 12 public operations once). `--auto-auth` implies `--disposable` and only accepts the default development API origin (`http://127.0.0.1:8080`) with the fixed local Rauthy issuer. It generates new unique ordinary accounts under `notes.invalid` on demand (A, B, C); reauthenticates before token expiry, and keeps credentials only for the current run. A failed setup blocks dependent cases without stopping independent cases. No existing accounts are overwritten; fixtures and generated accounts remain in the disposable deployment for inspection. Do not point loopback ports at real data. Live REST registration and browser PKCE login passed on the Intel macOS development deployment, along with all 242 combined cases. Extended token renewal remains unverified in live execution. Rauthy 0.38.3’s manual registration page can display a Svelte 500 error; automated registration no longer depends on that page.
+
+**Manual alternative (for already provisioned accounts).** Use a **disposable local deployment**, not production or a tunnel to production. This method requires three existing ordinary test users (for example, `alice@notes.invalid`, `bob@notes.invalid`, `charlie@notes.invalid`) with known passwords. The pinned Rauthy release has a broken manual registration page; use the automated workflow for fresh reviewer deployments instead. The OIDC helper opens a browser for sign-in, then prints only the access token to stdout for shell capture. Use separate browser profiles or sign out between each login to obtain distinct users.
 
 Ubuntu/macOS (run each token command separately and complete its browser login):
 
@@ -204,7 +385,7 @@ See [Testing and qualification](#testing-and-qualification) for native Rust, Pos
 
 ## Project status
 
-**NOTE-15 final planned source candidate (release qualification blocked).** The basic note-taking REST service source is present: Rauthy/OIDC, users/teams, resource authorization, collections, note CRUD and all three content formats with atomic versioned snapshots. Revision listing, comparison and content restoration are present, together with note/collection sharing, editable recipients and permissions, explicit source-bound delegation and durable cascading revocation. Tags, private favorites/pins, note archiving, authorized duplication and owner-only trash/purge are also present. Authorized search, resource filtering and cursor sorting are present. Local attachment upload/download, revision references, logical duplication and durable cleanup are now implemented as candidates. OpenAPI, opt-in Swagger UI, generated cURL examples, Postman and Bruno collections now cover 127 operations. The shared note-taking milestone is implemented in source; runtime is unqualified. Cargo.lock has not been generated because Cargo and registry access were unavailable. NOTE-14 adds cold backup/isolated restore tooling, recovery fixtures, privilege audit and security scan preparation, plus readiness and qualification corrections. No live restore or vulnerability scan has passed. NOTE-15 adds a standalone production Compose profile with NGINX HTTP/3 and native ACME (NOTE-15-NGINX), strict HTTPS OIDC, production backup format and platform/hosting qualification instructions. The profile is untested and is not a qualified production release.
+**NOTE-15 final planned source candidate (release qualification blocked).** The basic note-taking REST service source is present: Rauthy/OIDC, users/teams, resource authorization, collections, note CRUD and all three content formats with atomic versioned snapshots. Revision listing, comparison and content restoration are present, together with note/collection sharing, editable recipients and permissions, explicit source-bound delegation and durable cascading revocation. Tags, private favorites/pins, note archiving, authorized duplication and owner-only trash/purge are also present. Authorized search, resource filtering and cursor sorting are present. Local attachment upload/download, revision references, logical duplication and durable cleanup are now implemented as candidates. OpenAPI, opt-in Swagger UI, generated cURL examples, Postman and Bruno collections now cover 127 operations. The shared note-taking milestone is implemented and the Intel macOS development run passed all 242 combined API test cases. The local Cargo.lock was generated successfully on that host; it is not included in this distributed snapshot and must be reviewed and committed from the working checkout. NOTE-14 adds cold backup/isolated restore tooling, recovery fixtures, privilege audit and security scan preparation, plus readiness and qualification corrections. No live restore or vulnerability scan has passed. NOTE-15 adds a standalone production Compose profile with NGINX HTTP/3 and native ACME (NOTE-15-NGINX), strict HTTPS OIDC, production backup format and platform/hosting qualification instructions. The profile is untested and is not a qualified production release.
 
 ## Design and roadmap
 
@@ -268,7 +449,7 @@ Exact direct dependency pins are in `Cargo.toml`; full transitive versions requi
 | jsonwebtoken | 9.3.1 | Ed25519 JWT signature and claims verification |
 | reqwest | 0.12.28 | OIDC discovery and JWKS requests using Rustls |
 
-Rust 1.95.0 (edition 2024); Python 3.10+ for basic developer scripts (3.12 recommended for all qualification tests); Git; Docker Engine/Desktop with Compose v2 for containers. PostgreSQL 17.12 is the development container pin. Development images: Rauthy 0.38.3. Image pulls and dependency resolution are not yet qualified.
+Rust 1.95.0 (edition 2024); Python 3.10+ for basic developer scripts (3.12 recommended for all qualification tests); Git; Docker Engine/Desktop with Compose v2 for containers. PostgreSQL 17.12 is the development container pin. Development images: Rauthy 0.38.3. Image pulls and dependency resolution passed on the Intel macOS development host; other architectures require verification.
 
 ## Installation and native execution
 
@@ -285,15 +466,14 @@ The checked-in `rust-toolchain.toml` selects Rust 1.95.0, rustfmt and Clippy. Fr
 ```sh
 rustc --version
 cargo --version
-# One-time candidate bootstrap (requires Internet):
-cargo generate-lockfile
-cargo fmt --all
-# Review the resolved dependency graph and formatting; commit Cargo.lock and reviewed formatting changes.
+# Only if Cargo.lock is missing: cargo generate-lockfile
+# Review and commit the generated lockfile; do not regenerate an existing lockfile for evaluation.
+cargo fmt --all --check
 cargo tree --locked
 cargo build --release --locked
 ```
 
-This one-time bootstrap is an outstanding NOTE-01 gate, not normal release installation. Subsequent builds use the committed lockfile. Run with the explicit development mode. With no database URL, liveness is available but database readiness fails closed. For actual DB integration on native Windows, Ubuntu or macOS, provision the separate database roles using [DATABASE.md](docs/DATABASE.md), set the runtime URL or URL file, then run the migration command using the separate migration credential.
+This one-time bootstrap is needed only if the reviewed lockfile is not already committed; it is not normal release installation. Subsequent builds use the committed lockfile. Run with the explicit development mode. With no database URL, liveness is available but database readiness fails closed. For actual DB integration on native Windows, Ubuntu or macOS, provision the separate database roles using [DATABASE.md](docs/DATABASE.md), set the runtime URL or URL file, then run the migration command using the separate migration credential.
 
 Bash (Ubuntu/macOS):
 
@@ -313,7 +493,7 @@ The default address is `127.0.0.1:8080`. Stop with Ctrl+C. On Unix, SIGTERM also
 
 ## Production Compose (unqualified candidate)
 
-Use a separate checkout and project. Configure real DNS names in `.env.production` from `.env.production.example`, review and commit `Cargo.lock`, then run `python3 scripts/stand-up.py --production --project notes-prod-staging`. Only NGINX publishes TCP 80/443 and UDP 443; enable UDP 443 on the host firewall and any cloud firewall. No SMTP provider or account mailbox is required. See [PRODUCTION.md](docs/PRODUCTION.md) for HTTPS prerequisites, security and cloud/physical host instructions. The development startup command can create a missing lockfile, but production refuses to generate or approve one automatically. Neither target has been qualified against live containers here. For production edge verification, run `sh scripts/check-nginx-image.sh` and `python3 scripts/check-production-https.py --api-host YOUR_API_HOST --identity-host YOUR_IDENTITY_HOST --require-http3` with an HTTP/3-capable curl. The development one-command startup and API test runner remain unchanged.
+Use a separate checkout and project. Configure real DNS names in `.env.production` from `.env.production.example`, review and commit `Cargo.lock`, then run `python3 scripts/stand-up.py --production --project notes-prod-staging`. Only NGINX publishes TCP 80/443 and UDP 443; enable UDP 443 on the host firewall and any cloud firewall. No SMTP provider or account mailbox is required. See [PRODUCTION.md](docs/PRODUCTION.md) for HTTPS prerequisites, security and cloud/physical host instructions. The development startup command can create a missing lockfile, but production refuses to generate or approve one automatically. The development target has passed the Intel macOS live suite; the production target remains unqualified. For production edge verification, run `sh scripts/check-nginx-image.sh` and `python3 scripts/check-production-https.py --api-host YOUR_API_HOST --identity-host YOUR_IDENTITY_HOST --require-http3` with an HTTP/3-capable curl. The development one-command startup and API test runner remain unchanged.
 
 ## Configuration
 
@@ -455,7 +635,7 @@ curl -fsS -X POST "$BASE_URL/api/v1/notes/$NOTE_ID/move" -H "Authorization: Bear
 curl -fsS -X DELETE "$BASE_URL/api/v1/notes/$NOTE_ID?expectedVersion=3" -H "Authorization: Bearer $ACCESS_TOKEN"
 curl -fsS -X POST "$BASE_URL/api/v1/notes/$NOTE_ID/restore" -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' -d '{"expectedVersion":4}'
 ```
-For PowerShell use `curl.exe` with JSON files (`--data-binary '@payload.json'`); Postman and Bruno can use Bearer Auth and the JSON above or import [OpenAPI](docs/openapi.json). Runtime qualification is pending.
+For PowerShell use `curl.exe` with JSON files (`--data-binary '@payload.json'`); Postman and Bruno can use Bearer Auth and the JSON above or import [OpenAPI](docs/openapi.json). The automated API suite passed on Intel macOS; the manual client workflows and other platforms require separate verification.
 
 
 Collection-specific errors: 412 `EXPOSURE_CONFIRMATION_REQUIRED`, 422 `INVALID_HIERARCHY`; regular errors and security rules apply. Collection and note duplication, owner trash listing/purge and note archive operations are deferred to their planned PRs.
@@ -561,7 +741,7 @@ These are separate operation examples, not an automatically executed script. In 
 
 ## Rauthy account setup and API authentication
 
-Follow [Local accounts: no email delivery or confirmation](#local-accounts-no-email-delivery-or-confirmation) and [IDENTITY.md](docs/IDENTITY.md) for registration and first administrator setup. The public `notes-cli` client uses authorization code with S256 PKCE and no client secret. Local users register directly with an `@notes.invalid` identifier and a password; there is no verification email or email password-reset service.
+Follow [Local accounts: no email delivery or confirmation](#local-accounts-no-email-delivery-or-confirmation) and [IDENTITY.md](docs/IDENTITY.md) for registration and first administrator setup. The public `notes-cli` client uses authorization code with S256 PKCE and no client secret. Local users can register through Rauthy’s REST API with an `@notes.invalid` identifier and a password; the manual registration page has a known rendering defect in the pinned release. There is no verification email or email password-reset service.
 
 Bash:
 
@@ -589,7 +769,7 @@ If ready is 503, inspect its error code; `DATABASE_NOT_READY` is expected only w
 
 ## Git history
 
-`main` contains the entire design and implementation commit history, including the NOTE-15 one-shot follow-up and reviewer documentation. It is an unqualified review branch, not a production release. `git log --graph --decorate --oneline main` shows the actual history. The original design baseline tag and prior commit identities are preserved. See [GitHub Desktop handoff](docs/GITHUB_HANDOFF.md) for publishing a private repository without reinitializing Git. Your Personal Project Notes block above is reserved for you; automated edits must preserve it byte-for-byte.
+`main` contains the entire design and implementation commit history, including the NOTE-15 one-shot follow-up and reviewer documentation. It is a locally tested review branch, not a qualified production release. `git log --graph --decorate --oneline main` shows the actual history. The original design baseline tag and prior commit identities are preserved. See [GitHub Desktop handoff](docs/GITHUB_HANDOFF.md) for publishing a private repository without reinitializing Git. Your Personal Project Notes block above is reserved for you; automated edits must preserve it byte-for-byte.
 
 ## License
 
@@ -618,7 +798,7 @@ curl -fsS "$BASE_URL/api/v1/attachments/$ATTACHMENT_ID/content" -H "Authorizatio
 curl -fsS -X DELETE "$BASE_URL/api/v1/attachments/$ATTACHMENT_ID?expectedVersion=$V" -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-Refresh the note version after upload/removal; remove current content references before deleting an attachment. Do not expose the storage volume or treat file MIME as trusted. Back up DB, Rauthy and attachment volumes together. Runtime and cross-platform qualification are pending; do not use this development deployment with sensitive production data.
+Refresh the note version after upload/removal; remove current content references before deleting an attachment. Do not expose the storage volume or treat file MIME as trusted. Back up DB, Rauthy and attachment volumes together. The live API suite passed on Intel macOS, including attachment operations. Durability, recovery and cross-platform qualification remain pending; do not use this development deployment with sensitive production data.
 
 ## Backup and security qualification
 
