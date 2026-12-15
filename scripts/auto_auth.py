@@ -1,4 +1,4 @@
-"""Disposable Rauthy UI registration + real authorization-code/S256 PKCE.
+"""Disposable Rauthy REST registration + real authorization-code/S256 PKCE.
 
 No admin privileges, database access, SMTP, browser profile reuse or credential files.
 The browser is optional and is loaded only for an explicitly requested local test run.
@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import string
 import time
@@ -122,6 +123,7 @@ class BrowserDiagnostics:
         self.events = Counter()
         self.status = {}
         page.on('pageerror', lambda _: self.events.update(['script_errors']))
+        page.on('console', lambda msg: self.events.update(['console_errors']) if msg.type == 'error' else None)
         page.on('requestfailed', lambda _: self.events.update(['request_failures']))
         page.on('response', self.response)
 
@@ -144,7 +146,7 @@ class BrowserDiagnostics:
         # Fixed labels and integer values are safe to expose in CI reports.
         info = ', '.join(f'{key}={value}' for key, value in sorted(self.status.items()))
         counts = ', '.join(f'{key}={self.events[key]}' for key in
-                           ('script_errors','request_failures','other_http_errors'))
+                           ('script_errors','console_errors','request_failures','other_http_errors'))
         return AuthUnavailable(f'Auto-auth {self.stage}: {reason} ({info + ", " if info else ""}{counts})')
 
     @contextmanager
@@ -172,40 +174,94 @@ class BrowserDiagnostics:
                 raise self.error('identity page redirected unexpectedly')
 
 
-def register(browser, email, pwd):
-    # Wait for the dynamic immediate-registration template before filling any
-    # credentials: Rauthy's configuration effect initializes its form values.
-    with isolated_page(browser) as page:
-        diag = BrowserDiagnostics(page)
-        diag.navigate(ISSUER + 'users/register')
-        email_field = page.locator('form input[name="email"]:visible')
-        passwords = page.locator('form input[autocomplete="new-password"]:visible')
-        with diag.step('registration email field'):
-            email_field.wait_for()
-        with diag.step('registration password fields (immediate registration)'):
-            passwords.nth(1).wait_for()
-            if passwords.count() != 2:
-                raise diag.error('expected exactly two password fields')
-        with diag.step('registration form values'):
-            email_field.fill(email)
-            passwords.nth(0).fill(pwd)
-            passwords.nth(1).fill(pwd)
-            for name, value in [('given_name','Notes'), ('family_name','Test'), ('preferred_username',email.split('@')[0].replace('-',''))]:
-                field = page.locator(f'form input[name="{name}"]:visible')
-                if field.count() == 1:
-                    field.fill(value)
-            # Verify browser validity and detect a hydration reset without
-            # returning any actual form contents to diagnostics.
-            if (email_field.input_value() != email or
-                    any(passwords.nth(i).input_value() != pwd for i in (0, 1))):
-                raise diag.error('form values changed while rendering')
-            if not page.locator('form').evaluate('(f) => f.checkValidity()'):
-                raise diag.error('registration form has invalid or missing required fields')
-        with diag.step('registration submission (terms and proof of work)'):
-            with page.expect_response(lambda r: r.url == ISSUER + 'users/register' and r.request.method == 'POST', timeout=90000) as pending:
-                page.locator('form button[type="submit"]:visible').click()
-            if not pending.value.ok:
-                raise diag.error(f'Rauthy rejected registration (HTTP {pending.value.status})')
+def registration_request(stage, path, *, method='GET', payload=None):
+    """Fixed local endpoints; no redirects, proxy, credentials in errors or retries."""
+    if path not in ('tos/latest', 'pow', 'users/register'):
+        raise AuthUnavailable('Unexpected registration endpoint')
+    origin = url.urlsplit(ISSUER)
+    if (origin.scheme != 'http' or origin.hostname not in ('localhost', '127.0.0.1') or
+            origin.path != '/auth/v1/' or origin.username or origin.password or origin.query or origin.fragment):
+        raise AuthUnavailable('Registration requires a local development issuer')
+    headers = {'Accept': 'application/json', 'Content-Type': 'application/json',
+               'Origin': f'{origin.scheme}://{origin.netloc}'}
+    body = json.dumps(payload).encode('utf-8') if payload is not None else None
+    try:
+        opener = http.build_opener(http.ProxyHandler({}), NoRedirect())
+        request = http.Request(ISSUER + path, data=body, headers=headers, method=method)
+        with opener.open(request, timeout=30) as response:
+            raw = response.read(65537)
+            status = response.status
+        if len(raw) > 65536:
+            raise AuthUnavailable(f'Auto-auth {stage}: response too large')
+        return status, raw
+    except http.HTTPError as error:
+        code = error.code
+        error.close()
+        raise AuthUnavailable(f'Auto-auth {stage}: HTTP {code}') from None
+    except AuthUnavailable:
+        raise
+    except Exception:
+        raise AuthUnavailable(f'Auto-auth {stage}: local request failed') from None
+
+
+def solve_pow(challenge, *, max_seconds=45, max_attempts=1 << 24,
+              clock=time.monotonic, wall_clock=time.time):
+    """Solve a genuine SPOW 0.7 version-1 challenge; never mint one ourselves.
+
+    The server validates its signature, expiry and SHA-256 work. Bound CPU time
+    and attempts in this disposable local client, failing closed on unfamiliar
+    versions or excessive difficulty rather than weakening the server policy.
+    """
+    if not isinstance(challenge, str) or not re.fullmatch(
+            r'1:[0-9]{2}:[0-9]{10}:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]{43}:', challenge):
+        raise AuthUnavailable('Auto-auth proof of work: invalid challenge format')
+    _, difficulty, expiry, *_ = challenge.split(':')
+    difficulty, expiry = int(difficulty), int(expiry)
+    if not 10 <= difficulty <= 24:
+        raise AuthUnavailable('Auto-auth proof of work: difficulty outside local test budget')
+    remaining = expiry - wall_clock()
+    if remaining <= 0:
+        raise AuthUnavailable('Auto-auth proof of work: expired challenge')
+    deadline = clock() + min(max_seconds, remaining)
+    prefix = hashlib.sha256(challenge.encode('ascii'))
+    whole, extra = divmod(difficulty, 8)
+    zeros = bytes(whole)
+    for counter in range(max_attempts):
+        if counter % 1024 == 0 and clock() >= deadline:
+            break
+        digest = prefix.copy()
+        digest.update(str(counter).encode('ascii'))
+        bits = digest.digest()
+        if bits[:whole] == zeros and (not extra or bits[whole] >> (8 - extra) == 0):
+            if clock() >= deadline or wall_clock() >= expiry:
+                break
+            return challenge + str(counter)
+    raise AuthUnavailable('Auto-auth proof of work: local time or attempt budget exhausted')
+
+
+def register(email, pwd):
+    # Only provision our generated disposable users. Never enroll arbitrary
+    # accounts, accept terms for a person, or alter server-side policy.
+    if not re.fullmatch(r'api-test-[0-9a-f]{24}-[abc]@notes\.invalid', email):
+        raise AuthUnavailable('Auto-auth registration: unexpected disposable identifier')
+    status, _ = registration_request('registration terms check', 'tos/latest')
+    if status != 204:
+        raise AuthUnavailable('Auto-auth registration: terms present or unexpected response; automatic acceptance prohibited')
+    status, raw = registration_request('proof of work challenge', 'pow', method='POST')
+    if status != 200:
+        raise AuthUnavailable(f'Auto-auth proof of work challenge: unexpected HTTP {status}')
+    try:
+        challenge = raw.decode('ascii')
+    except UnicodeError:
+        raise AuthUnavailable('Auto-auth proof of work: invalid challenge encoding') from None
+    proof = solve_pow(challenge)
+    # Rauthy enforces its own password policy and verifies the signed proof.
+    # Public registration, not the privileged /users endpoint.
+    status, _ = registration_request('registration submission', 'users/register', method='POST',
+                                     payload={'email': email, 'password': pwd, 'pow': proof,
+                                              'given_name': 'Notes', 'family_name': 'Test'})
+    if status not in (200, 201, 202, 204):
+        raise AuthUnavailable(f'Auto-auth registration submission: unexpected HTTP {status}')
 
 
 def login(browser, doc, email, pwd):
@@ -316,8 +372,9 @@ class AutoAuth:
             email, pwd = self.accounts[actor]
             if actor not in self.identities:
                 self.emit(f'Auto-auth: registering disposable actor {actor}')
-                stage = 'registration form'
-                register(self.browser, email, pwd)
+                stage = 'registration API'
+                register(email, pwd)
+                self.emit(f'Auto-auth: actor {actor} registered via REST; starting PKCE login')
             else:
                 self.emit(f'Auto-auth: renewing actor {actor} by PKCE login')
             stage = 'OIDC login and token verification'

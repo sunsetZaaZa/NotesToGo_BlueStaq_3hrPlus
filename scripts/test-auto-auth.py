@@ -3,6 +3,7 @@
 This is NOT Rauthy or Notes service runtime qualification.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -85,27 +86,60 @@ class ProviderTests(unittest.TestCase):
             diag.navigate(a.ISSUER+'users/register')
         page.locator.assert_not_called()
 
-    def test_registration_waits_for_dynamic_password_fields_before_filling(self):
-        page=Mock();page.goto.return_value=Mock(ok=True,url=a.ISSUER+'users/register',status=200,request=Mock(method='GET'));page.url=a.ISSUER+'users/register'
-        field=Mock();fields=Mock();first=Mock();second=Mock();form=Mock();submit=Mock()
-        form.evaluate.return_value=True
-        fields.nth.side_effect=lambda i:[first,second][i]
-        fields.count.return_value=2
-        field.input_value.return_value='user@notes.invalid'
-        first.input_value.return_value=second.input_value.return_value='password'
-        order=[]
-        second.wait_for.side_effect=lambda:order.append('passwords-ready')
-        field.fill.side_effect=lambda _:order.append('email-filled')
-        optional=Mock();optional.count.return_value=0
-        def locator(selector):
-            return {'form input[name="email"]:visible':field,'form input[autocomplete="new-password"]:visible':fields,'form':form,'form button[type="submit"]:visible':submit}.get(selector,optional)
-        page.locator.side_effect=locator
-        from contextlib import nullcontext
-        page.expect_response.return_value=nullcontext(Mock(value=Mock(ok=True)))
-        with patch.object(a,'isolated_page',return_value=nullcontext(page)):
-            a.register(Mock(),'user@notes.invalid','password')
-        self.assertEqual(order,['passwords-ready','email-filled'])
-        submit.click.assert_called_once()
+    def test_spow_upstream_vector(self):
+        # Published SPOW 0.7 verification example, with a historical test clock.
+        challenge = '1:20:1702684559:OyYuEP70pUiTa3NK:KLk3tEG+Kn79ROObaRMLptwWzYs4OFSfm0FACdAgQ9g:'
+        self.assertEqual(a.solve_pow(challenge, wall_clock=lambda:1702684500), challenge+'79715')
+
+    def test_spow_limits_and_expiry(self):
+        challenge = '1:10:1702684559:OyYuEP70pUiTa3NK:KLk3tEG+Kn79ROObaRMLptwWzYs4OFSfm0FACdAgQ9g:'
+        for malformed in ('SECRET', challenge.replace('1:10:', '2:10:'), challenge.replace('1:10:', '1:99:'), challenge+'0'):
+            with self.assertRaises(a.AuthUnavailable) as caught:
+                a.solve_pow(malformed, wall_clock=lambda:1702684500)
+            self.assertNotIn('SECRET', str(caught.exception))
+        with self.assertRaisesRegex(a.AuthUnavailable,'expired'):
+            a.solve_pow(challenge, wall_clock=lambda:1702684560)
+        with self.assertRaisesRegex(a.AuthUnavailable,'budget exhausted'):
+            a.solve_pow(challenge, wall_clock=lambda:1702684500, max_attempts=0)
+        with self.assertRaisesRegex(a.AuthUnavailable,'budget exhausted'):
+            a.solve_pow(challenge, wall_clock=lambda:1702684500, max_seconds=0)
+
+    def test_registration_rejects_terms_and_non_disposable_accounts(self):
+        with patch.object(a,'registration_request',return_value=(200,b'terms')) as req:
+            with self.assertRaisesRegex(a.AuthUnavailable,'unexpected disposable identifier'):
+                a.register('existing@notes.invalid','SECRET')
+            req.assert_not_called()
+            with self.assertRaisesRegex(a.AuthUnavailable,'automatic acceptance prohibited'):
+                a.register('api-test-'+'a'*24+'-a@notes.invalid','SECRET')
+            self.assertEqual(req.call_count,1)
+
+    def test_registration_api_real_http(self):
+        with local_provider() as server:
+            email='api-test-'+'a'*24+'-a@notes.invalid'; pwd=a.password()
+            a.register(email,pwd)
+            self.assertEqual(server.users,{email:pwd})
+            self.assertEqual(server.registration_calls,1)
+            self.assertEqual(server.registration_gets,0)
+            self.assertEqual(server.pow_calls,1)
+            self.assertEqual(len(server.challenges),0)
+            with self.assertRaisesRegex(a.AuthUnavailable,'HTTP 400'):
+                a.register(email,pwd)
+            self.assertEqual(server.users,{email:pwd})
+            with self.assertRaisesRegex(a.AuthUnavailable,'HTTP 400'):
+                a.register('api-test-'+'b'*24+'-b@notes.invalid','weak')
+            self.assertEqual(len(server.users),1)
+
+    def test_registration_api_no_redirect_and_no_external_origin(self):
+        with local_provider() as server:
+            server.redirect_registration=True
+            with self.assertRaisesRegex(a.AuthUnavailable,'HTTP 307') as caught:
+                a.register('api-test-'+'c'*24+'-c@notes.invalid',a.password())
+            self.assertNotIn('SECRET',str(caught.exception))
+            self.assertEqual(server.registration_calls,1)
+            self.assertFalse(server.users)
+        with patch.object(a,'ISSUER','https://example.invalid/auth/v1/'):
+            with self.assertRaisesRegex(a.AuthUnavailable,'local development issuer'):
+                a.registration_request('terms','tos/latest')
 
     def test_start_failure_is_cached(self):
         with patch.object(a,'discovery',side_effect=a.AuthUnavailable('not ready')) as discover:
@@ -115,8 +149,8 @@ class ProviderTests(unittest.TestCase):
                 discover.assert_called_once()
 
 
-# Synthetic HTTP provider and API. Checks actual browser form submissions, separate
-# contexts, PKCE challenge, one-use code, state and real HTTP token exchange.
+# Synthetic HTTP provider and API. Checks REST registration and proof validation,
+# separate browser login contexts, PKCE, one-use code and HTTP token exchange.
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def reply(self,status,body,kind='application/json'):
@@ -132,16 +166,39 @@ class Handler(BaseHTTPRequestHandler):
             if not actor:return self.reply(401,{})
             return self.reply(200,{'issuer':a.ISSUER,'subject':actor} if path.endswith('identity') else {'id':str(uuid.uuid5(uuid.NAMESPACE_URL,actor))})
         if path.endswith('/users/register'):
-            return self.reply(200,'''<form><input name="email" type="email" required><input name="password" type="password" autocomplete="new-password" required><input type="password" autocomplete="new-password" required><input name="given_name" required><button type="submit">Register</button></form><script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();await fetch(location.pathname,{method:'POST',body:new URLSearchParams(new FormData(e.target))})}</script>''','text/html')
+            self.server.registration_gets+=1
+            return self.reply(500,'Registration frontend deliberately broken','text/plain')
+        if path.endswith('/tos/latest'):
+            return self.reply(204,'')
         if path.endswith('/oidc/authorize'):
             return self.reply(200,'''<form><input name="email" type="email" required><input name="password" type="password" hidden><button type="submit">Login</button></form><script>let f=document.querySelector('form');f.onsubmit=async e=>{e.preventDefault();if(f.password.hidden){f.password.hidden=false;return;}let r=await fetch(location.pathname+location.search,{method:'POST',body:new URLSearchParams(new FormData(f))});if(r.ok){location.href=(await r.json()).location}}</script>''','text/html')
         return self.reply(404,{})
     def do_POST(self):
-        path=urlsplit(self.path).path; q=parse_qs(urlsplit(self.path).query); form=parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode()); get=lambda k:form.get(k,[''])[0]
+        path=urlsplit(self.path).path; q=parse_qs(urlsplit(self.path).query)
+        raw=self.rfile.read(int(self.headers.get('Content-Length','0')))
+        if path.endswith('/pow'):
+            self.server.pow_calls+=1
+            salt=base64.b64encode(uuid.uuid4().bytes[:12]).decode()
+            signed=base64.b64encode(hashlib.sha256(salt.encode()).digest()).decode().rstrip('=')
+            challenge=f'1:12:{int(time.time())+60}:{salt}:{signed}:'
+            self.server.challenges.add(challenge)
+            return self.reply(200,challenge,'text/plain')
         if path.endswith('/users/register'):
-            email=get('email');pwd=get('password')
-            if email in self.server.users or not email.endswith('@notes.invalid') or not pwd:return self.reply(400,{})
-            self.server.users[email]=pwd;return self.reply(201,{})
+            self.server.registration_calls+=1
+            if self.server.redirect_registration:
+                self.send_response(307);self.send_header('Location',self.path+'?SECRET');self.send_header('Content-Length','0');self.end_headers();return
+            if self.headers.get('Content-Type')!='application/json':return self.reply(415,{})
+            form=json.loads(raw);email=form.get('email','');pwd=form.get('password','');proof=form.get('pow','')
+            prefix,_,counter=proof.rpartition(':');prefix+=':'
+            if (prefix not in self.server.challenges or not counter.isdecimal() or
+                int.from_bytes(hashlib.sha256(proof.encode()).digest(),'big') >> (256-12)):
+                return self.reply(400,{})
+            self.server.challenges.remove(prefix)
+            if (email in self.server.users or not email.endswith('@notes.invalid') or len(pwd)<16 or
+                form.get('given_name')!='Notes' or form.get('family_name')!='Test'):
+                return self.reply(400,{'message':'SECRET'})
+            self.server.users[email]=pwd;return self.reply(201,'')
+        form=parse_qs(raw.decode());get=lambda k:form.get(k,[''])[0]
         if path.endswith('/oidc/authorize'):
             email=get('email')
             if self.server.users.get(email)!=get('password') or q.get('code_challenge_method')!=['S256']:return self.reply(401,{})
@@ -153,23 +210,36 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404,{})
 
 
+from contextlib import contextmanager
+
+@contextmanager
+def local_provider():
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    server.users={};server.codes={};server.tokens={};server.challenges=set()
+    server.pow_calls=server.registration_calls=server.registration_gets=0
+    server.redirect_registration=False
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    base=f'http://127.0.0.1:{server.server_port}'
+    try:
+        with patch.object(a,'ISSUER',base+'/auth/v1/'),patch.object(a,'API_BASE',base):
+            yield server
+    finally:server.shutdown();server.server_close();thread.join()
+
+
 class BrowserTests(unittest.TestCase):
     def test_registration_login_renewal(self):
         from playwright.sync_api import sync_playwright
-        server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.users={};server.codes={};server.tokens={}
-        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-        base=f'http://127.0.0.1:{server.server_port}'
-        try:
-            with patch.object(a,'ISSUER',base+'/auth/v1/'),patch.object(a,'API_BASE',base),sync_playwright() as p:
-                now=[time.monotonic()]
-                options={'headless':True,'args':['--no-proxy-server']}
-                if os.environ.get('NOTES_TEST_CHROMIUM'):options['executable_path']=os.environ['NOTES_TEST_CHROMIUM']
-                with a.AutoAuth(browser_factory=lambda:p.chromium.launch(**options),clock=lambda:now[0]) as auth:
-                    tokens=[auth.get(x) for x in 'ABC'];self.assertEqual(len(set(tokens)),3);self.assertEqual(len(server.users),3)
-                    identity=auth.identities['A'];auth.tokens['A']=(tokens[0],now[0]+30)
-                    self.assertNotEqual(auth.get('A'),tokens[0]);self.assertEqual(auth.identities['A'],identity);self.assertEqual(len(server.users),3)
-                self.assertEqual(len(server.codes),0)
-        finally:server.shutdown();server.server_close();thread.join()
+        with local_provider() as server, sync_playwright() as p:
+            now=[time.monotonic()]
+            options={'headless':True,'args':['--no-proxy-server']}
+            if os.environ.get('NOTES_TEST_CHROMIUM'):options['executable_path']=os.environ['NOTES_TEST_CHROMIUM']
+            with a.AutoAuth(browser_factory=lambda:p.chromium.launch(**options),clock=lambda:now[0]) as auth:
+                tokens=[auth.get(x) for x in 'ABC'];self.assertEqual(len(set(tokens)),3);self.assertEqual(len(server.users),3)
+                identity=auth.identities['A'];auth.tokens['A']=(tokens[0],now[0]+30)
+                self.assertNotEqual(auth.get('A'),tokens[0]);self.assertEqual(auth.identities['A'],identity);self.assertEqual(len(server.users),3)
+            self.assertEqual(len(server.codes),0)
+            self.assertEqual(server.registration_gets,0)
+            self.assertEqual(server.registration_calls,3)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--browser',action='store_true');args=parser.parse_args()
