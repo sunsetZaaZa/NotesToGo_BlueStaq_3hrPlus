@@ -13,6 +13,7 @@ import time
 import urllib.parse as url
 import urllib.request as http
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 
 ISSUER = 'http://localhost:8081/auth/v1/'
@@ -51,6 +52,8 @@ def fetch_json(endpoint, data=None, token=None):
         if not isinstance(result, dict):
             raise ValueError('not a JSON object')
         return result
+    except http.HTTPError as error:
+        raise AuthUnavailable(f'Local identity or API request failed (HTTP {error.code})') from None
     except Exception:
         raise AuthUnavailable('Local identity or API request failed') from None
 
@@ -110,25 +113,99 @@ def isolated_page(browser, *, callback=False):
         context.close()
 
 
+class BrowserDiagnostics:
+    """Bounded, fixed-label diagnostics only: never include URLs, form values,
+    error text, console messages, response bodies, screenshots or tokens."""
+    def __init__(self, page):
+        self.page = page
+        self.stage = 'page navigation'
+        self.events = Counter()
+        self.status = {}
+        page.on('pageerror', lambda _: self.events.update(['script_errors']))
+        page.on('requestfailed', lambda _: self.events.update(['request_failures']))
+        page.on('response', self.response)
+
+    def response(self, response):
+        parts = url.urlsplit(response.url)
+        issuer = url.urlsplit(ISSUER)
+        if (parts.scheme, parts.netloc) != (issuer.scheme, issuer.netloc):
+            return
+        labels = {issuer.path + 'users/register': 'registration',
+                  issuer.path + 'oidc/authorize': 'authorization',
+                  issuer.path + 'tos/latest': 'terms', issuer.path + 'pow': 'proof_of_work'}
+        label = labels.get(parts.path.rstrip('/'))
+        method = response.request.method
+        if label and method in ('GET', 'POST'):
+            self.status[f'{label}_{method}'] = response.status
+        elif response.status >= 400:
+            self.events['other_http_errors'] += 1
+
+    def error(self, reason):
+        # Fixed labels and integer values are safe to expose in CI reports.
+        info = ', '.join(f'{key}={value}' for key, value in sorted(self.status.items()))
+        counts = ', '.join(f'{key}={self.events[key]}' for key in
+                           ('script_errors','request_failures','other_http_errors'))
+        return AuthUnavailable(f'Auto-auth {self.stage}: {reason} ({info + ", " if info else ""}{counts})')
+
+    @contextmanager
+    def step(self, stage):
+        self.stage = stage
+        try:
+            yield
+        except AuthUnavailable:
+            raise
+        except Exception as error:
+            # Playwright's exception text may contain credentials and callback codes.
+            kind = 'timed out' if type(error).__name__ == 'TimeoutError' else 'browser operation failed'
+            raise self.error(kind) from None
+
+    def navigate(self, endpoint):
+        with self.step('page navigation'):
+            response = self.page.goto(endpoint, wait_until='domcontentloaded')
+            if response is not None:
+                self.response(response)
+            if response is None or not response.ok:
+                raise self.error('identity page did not return success')
+            expected = url.urlsplit(endpoint)
+            actual = url.urlsplit(self.page.url)
+            if (actual.scheme, actual.netloc, actual.path.rstrip('/')) != (expected.scheme, expected.netloc, expected.path.rstrip('/')):
+                raise self.error('identity page redirected unexpectedly')
+
+
 def register(browser, email, pwd):
-    # Rauthy v0.38.3's own page handles PoW, password policy and registration.
+    # Wait for the dynamic immediate-registration template before filling any
+    # credentials: Rauthy's configuration effect initializes its form values.
     with isolated_page(browser) as page:
-        page.goto(ISSUER + 'users/register', wait_until='domcontentloaded')
-        page.locator('form input[name="email"]:visible').fill(email)
+        diag = BrowserDiagnostics(page)
+        diag.navigate(ISSUER + 'users/register')
+        email_field = page.locator('form input[name="email"]:visible')
         passwords = page.locator('form input[autocomplete="new-password"]:visible')
-        passwords.nth(1).wait_for()
-        if passwords.count() != 2:
-            raise AuthUnavailable('Immediate password registration is not enabled')
-        passwords.nth(0).fill(pwd)
-        passwords.nth(1).fill(pwd)
-        for name, value in [('given_name','Notes'), ('family_name','Test'), ('preferred_username',email.split('@')[0].replace('-',''))]:
-            field = page.locator(f'form input[name="{name}"]:visible')
-            if field.count() == 1:
-                field.fill(value)
-        with page.expect_response(lambda r: r.url == ISSUER + 'users/register' and r.request.method == 'POST', timeout=90000) as pending:
-            page.locator('form button[type="submit"]:visible').click()
-        if not pending.value.ok:
-            raise AuthUnavailable('Rauthy rejected disposable registration')
+        with diag.step('registration email field'):
+            email_field.wait_for()
+        with diag.step('registration password fields (immediate registration)'):
+            passwords.nth(1).wait_for()
+            if passwords.count() != 2:
+                raise diag.error('expected exactly two password fields')
+        with diag.step('registration form values'):
+            email_field.fill(email)
+            passwords.nth(0).fill(pwd)
+            passwords.nth(1).fill(pwd)
+            for name, value in [('given_name','Notes'), ('family_name','Test'), ('preferred_username',email.split('@')[0].replace('-',''))]:
+                field = page.locator(f'form input[name="{name}"]:visible')
+                if field.count() == 1:
+                    field.fill(value)
+            # Verify browser validity and detect a hydration reset without
+            # returning any actual form contents to diagnostics.
+            if (email_field.input_value() != email or
+                    any(passwords.nth(i).input_value() != pwd for i in (0, 1))):
+                raise diag.error('form values changed while rendering')
+            if not page.locator('form').evaluate('(f) => f.checkValidity()'):
+                raise diag.error('registration form has invalid or missing required fields')
+        with diag.step('registration submission (terms and proof of work)'):
+            with page.expect_response(lambda r: r.url == ISSUER + 'users/register' and r.request.method == 'POST', timeout=90000) as pending:
+                page.locator('form button[type="submit"]:visible').click()
+            if not pending.value.ok:
+                raise diag.error(f'Rauthy rejected registration (HTTP {pending.value.status})')
 
 
 def login(browser, doc, email, pwd):
@@ -138,17 +215,22 @@ def login(browser, doc, email, pwd):
               'scope': 'openid', 'state': state, 'code_challenge_method': 'S256',
               'code_challenge': b64(hashlib.sha256(verifier.encode('ascii')).digest())}
     with isolated_page(browser, callback=True) as page:
-        page.goto(doc['authorization_endpoint'] + '?' + url.urlencode(params), wait_until='domcontentloaded')
-        page.locator('form input[name="email"]:visible').fill(email)
+        diag = BrowserDiagnostics(page)
+        diag.navigate(doc['authorization_endpoint'] + '?' + url.urlencode(params))
+        with diag.step('login email field'):
+            page.locator('form input[name="email"]:visible').fill(email)
         submit = page.locator('form button[type="submit"]:visible')
         pwd_field = page.locator('form input[name="password"]:visible')
-        if not pwd_field.is_visible():
+        with diag.step('login password prompt'):
+            if not pwd_field.is_visible():
+                submit.click()
+                pwd_field.wait_for(timeout=60000)
+        with diag.step('login password submission'):
+            pwd_field.fill(pwd)
             submit.click()
-            pwd_field.wait_for(timeout=60000)
-        pwd_field.fill(pwd)
-        submit.click()
-        page.wait_for_url(lambda location: location.startswith(REDIRECT + '?'), timeout=90000)
-        code = callback_code(page.url, state)
+        with diag.step('OIDC callback'):
+            page.wait_for_url(lambda location: location.startswith(REDIRECT + '?'), timeout=90000)
+            code = callback_code(page.url, state)
     started = time.monotonic()
     result = fetch_json(doc['token_endpoint'], {'grant_type':'authorization_code', 'client_id':CLIENT,
                        'redirect_uri':REDIRECT, 'code':code, 'code_verifier':verifier})

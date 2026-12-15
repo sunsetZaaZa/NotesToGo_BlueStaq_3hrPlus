@@ -61,6 +61,52 @@ class ProviderTests(unittest.TestCase):
                     self.assertNotIn('SECRET',str(caught.exception))
                 self.assertEqual(auth.get('B'),'ok');self.assertEqual(reg.call_count,2)
 
+    def test_diagnostics_never_include_payload_or_url(self):
+        page=Mock()
+        diag=a.BrowserDiagnostics(page)
+        diag.response(Mock(url=a.ISSUER+'users/register?secret=SECRET',status=403,request=Mock(method='GET')))
+        diag.response(Mock(url=a.ISSUER+'some-asset/SECRET',status=404,request=Mock(method='GET')))
+        diag.response(Mock(url='https://outside.invalid/SECRET',status=500,request=Mock(method='POST')))
+        class TimeoutError(Exception):pass
+        with self.assertRaises(a.AuthUnavailable) as caught:
+            with diag.step('registration email field'):
+                raise TimeoutError('password=SECRET')
+        msg=str(caught.exception)
+        self.assertIn('registration email field: timed out',msg)
+        self.assertIn('registration_GET=403',msg)
+        self.assertIn('other_http_errors=1',msg)
+        self.assertNotIn('SECRET',msg)
+        self.assertNotIn('500',msg)
+
+    def test_navigation_rejects_http_error_before_waiting_for_fields(self):
+        page=Mock();page.goto.return_value=Mock(ok=False,url=a.ISSUER+'users/register',status=403,request=Mock(method='GET'))
+        diag=a.BrowserDiagnostics(page)
+        with self.assertRaisesRegex(a.AuthUnavailable,'page navigation: identity page did not return success'):
+            diag.navigate(a.ISSUER+'users/register')
+        page.locator.assert_not_called()
+
+    def test_registration_waits_for_dynamic_password_fields_before_filling(self):
+        page=Mock();page.goto.return_value=Mock(ok=True,url=a.ISSUER+'users/register',status=200,request=Mock(method='GET'));page.url=a.ISSUER+'users/register'
+        field=Mock();fields=Mock();first=Mock();second=Mock();form=Mock();submit=Mock()
+        form.evaluate.return_value=True
+        fields.nth.side_effect=lambda i:[first,second][i]
+        fields.count.return_value=2
+        field.input_value.return_value='user@notes.invalid'
+        first.input_value.return_value=second.input_value.return_value='password'
+        order=[]
+        second.wait_for.side_effect=lambda:order.append('passwords-ready')
+        field.fill.side_effect=lambda _:order.append('email-filled')
+        optional=Mock();optional.count.return_value=0
+        def locator(selector):
+            return {'form input[name="email"]:visible':field,'form input[autocomplete="new-password"]:visible':fields,'form':form,'form button[type="submit"]:visible':submit}.get(selector,optional)
+        page.locator.side_effect=locator
+        from contextlib import nullcontext
+        page.expect_response.return_value=nullcontext(Mock(value=Mock(ok=True)))
+        with patch.object(a,'isolated_page',return_value=nullcontext(page)):
+            a.register(Mock(),'user@notes.invalid','password')
+        self.assertEqual(order,['passwords-ready','email-filled'])
+        submit.click.assert_called_once()
+
     def test_start_failure_is_cached(self):
         with patch.object(a,'discovery',side_effect=a.AuthUnavailable('not ready')) as discover:
             with a.AutoAuth(browser_factory=Mock) as auth:

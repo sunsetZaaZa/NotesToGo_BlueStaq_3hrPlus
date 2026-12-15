@@ -45,6 +45,18 @@ There are 127 operations: 115 protected and 12 public. `both` executes 242 cases
 
 Registration/login failures are reported as BLOCKED for dependent tests; unrelated anonymous cases continue. Fix the service or browser prerequisite, then run again with a new report filename. Do not enable Playwright debug or trace logging. Credentials and tokens are not written to reports or persistent browser profiles. The test run intentionally retains its newly created users and fixtures, including failed-case data, for inspection; no administrator privileges or automatic deletion of any accounts is introduced. Dispose of the isolated deployment deliberately when no longer needed. Do not use this on an existing real-data deployment or a loopback tunnel to production.
 
+### Diagnose automated registration without rerunning the full suite
+
+If the first authenticated operation is blocked, all dependent cases may report the same reason even though the backend is healthy. The reported Intel macOS run passed 127 contract cases and blocked 115 success cases after the first registration timeout. The original error did not identify the browser step. The runner now checks navigation status, waits for the dynamically rendered immediate-registration fields before filling credentials, checks form validity, and labels registration/login timeouts by stage with HTTP statuses and counts of script/network errors. No raw browser exception, page content, URL query, password, or token is included.
+
+Run only the identity probe first, using the same virtual environment:
+
+```sh
+python scripts/api-tests.py --test getIdentity --mode success --auto-auth
+```
+
+If blocked, the diagnostic identifies navigation, email field, password fields, form values, submission, login or callback. Check the registration page at `http://localhost:8081/auth/v1/users/register` in a regular browser, and inspect Rauthy logs privately. A missing password field may mean that immediate registration was not rendered or that frontend assets failed to load; the timeout alone does not prove which. Do not disable registration security settings or delete volumes. For login-stage failures, verify the `notes-cli` public client as described in IDENTITY.md. Once the probe passes, rerun the full suite with a new report filename, e.g. `auto-results-retry.json` (existing reports are never overwritten).
+
 Host checks: `python scripts/test-auto-auth.py` checks token lifecycle, identity invariants and failure handling without Playwright. With the optional dependencies installed, `python scripts/test-auto-auth.py --browser` additionally drives real Chromium against a synthetic local identity provider; this is not a live Rauthy test. The CI Compose job also runs the full suite against the real services. Live qualification is still required.
 
 Pinned UI references: [registration](https://github.com/sebadob/rauthy/blob/v0.38.3/frontend/src/routes/users/register/%2Bpage.svelte), [authorization](https://github.com/sebadob/rauthy/blob/v0.38.3/frontend/src/routes/oidc/authorize/%2Bpage.svelte).
