@@ -79,7 +79,7 @@ docker compose -p notes-dev logs --tail=100 api
 docker compose -p notes-dev stop
 ```
 
-Run the startup command again to restart. Inspect Rauthy bootstrap logs privately; they may contain administrator credentials. Keep the generated secrets and volumes together. Do not commit secrets, databases, logs, backups or test output. Do not use `down -v` unless intentionally destroying a disposable stack. For startup errors, see [IDENTITY.md](docs/IDENTITY.md), [DATABASE.md](docs/DATABASE.md) and the qualification notes below.
+Run the startup command again to restart. Inspect Rauthy bootstrap logs privately; they may contain administrator credentials. Keep the generated secrets and volumes together. Do not commit secrets, databases, logs, backups or test output. Do not use `down -v` unless intentionally destroying a disposable stack. For Rauthy exit 139 with an immediate-registration configuration panic, follow the [non-destructive configuration repair](docs/IDENTITY.md#repair-an-existing-development-deployment-after-exit-139). For other startup errors, see [IDENTITY.md](docs/IDENTITY.md), [DATABASE.md](docs/DATABASE.md) and the qualification notes below.
 
 ## Run web API tests
 

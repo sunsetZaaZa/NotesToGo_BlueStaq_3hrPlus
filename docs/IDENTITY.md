@@ -10,10 +10,26 @@ Rauthy owns account creation, verification, login, recovery, MFA and account adm
 2. The browser-facing issuer is `http://localhost:8081/auth/v1/`; the API uses only the fixed development mapping to `http://rauthy:8080/auth/v1/`. No system proxy, redirect or TLS bypass is accepted. Development HTTP is not production-safe.
 3. First initialization: inspect `docker compose -p notes-dev logs rauthy` privately for the bootstrap administrator password. Open `http://localhost:8081/auth/v1/admin`, sign in as `admin@localhost`, change the initial password and enroll required MFA using Rauthy's first-start procedure. Do not share logs containing secrets. Production uses the configured `operator@notes.invalid` administrator label instead.
 4. Verify `notes-cli` is a public enabled client with exact redirect `http://127.0.0.1:8765/callback`, authorization-code flow only, S256 PKCE, EdDSA access signing, 60-second code and 300-second access lifetime, `openid` scope, no client-credentials flow. Bootstrap JSON only configures fresh identity databases; inspect existing clients after upgrades. Dynamic and ephemeral clients are disabled.
-5. Open the login page via `python3 scripts/oidc-login.py`; use its registration option to create an ordinary local account with a password and a reserved login identifier such as `alice@notes.invalid`. No real email address, inbox, delivery or confirmation link is required. Rauthy 0.38.3 uses `[user_registration] enable=true`, `domain_restriction=['notes.invalid']`, `danger_reg_acc_init_immediate=true`, and `[email] smtp_conn_mode='test'` (internal discard mode, not a service). This deliberately skips mailbox verification; no real email claims are trusted by Notes. Public registration is enabled for that reserved domain in both supplied targets. Restrict external access to signup as appropriate for a closed deployment. No Mailpit or SMTP server is included. If a password is forgotten, use Rauthy administrator-managed recovery, not a self-service email reset. The live signup/login/reset flows must still be qualified.
+5. Open the login page via `python3 scripts/oidc-login.py`; use its registration option to create an ordinary local account with a password and a reserved login identifier such as `alice@notes.invalid`. No real email address, inbox, delivery or confirmation link is required. Rauthy 0.38.3 uses `[user_registration] enable=true`, `domain_restriction=['notes.invalid']`, `danger_reg_acc_init_immediate=true`, `reject_plus_subaddressing=true`, `[user_values] self_service_email_change_deny=true`, and `[email] smtp_conn_mode='test'` (internal discard mode, not a service). This deliberately skips mailbox verification; no real email claims are trusted by Notes. Public registration is enabled for that reserved domain in both supplied targets. Restrict external access to signup as appropriate for a closed deployment. No Mailpit or SMTP server is included. If a password is forgotten, use Rauthy administrator-managed recovery, not a self-service email reset. The live signup/login/reset flows must still be qualified.
 6. Run the PKCE helper with the new account and capture its access token in a shell variable (not a log or file). `GET /api/v1/identity` returns validated issuer and subject, and provisions/checks local access when DB configured. `/api/v1/users/me` returns the application UUID. Team invitations target that UUID, not email. The `verifiedEmail` compatibility field is always null. Missing/invalid tokens yield 401 with Bearer challenge; missing required scope yields 403; unavailable keys yield 503. HEAD returns status without body.
 
 Pinned configuration references: [Rauthy v0.38.3 configuration](https://github.com/sebadob/rauthy/blob/v0.38.3/config.toml), [mailer implementation](https://github.com/sebadob/rauthy/blob/v0.38.3/src/data/src/email/mailer.rs). The local configuration is not proof of live runtime behavior.
+
+## Repair an existing development deployment after exit 139
+
+The initial email-free registration configuration omitted two safety settings required by Rauthy 0.38.3. The reported Intel macOS deployment compiled Notes and completed its database migrations, but Rauthy panicked on the missing settings. The updated development and production generators supply both settings. Login identifiers with plus subaddresses are rejected and users cannot change their email-shaped identifier through self-service. No mailbox or SMTP service is introduced.
+
+Apply the source fix in the existing checkout, keeping `Cargo.lock`, all secrets and all volumes. From the project root:
+
+```sh
+docker compose -p notes-dev stop rauthy
+docker compose -p notes-dev run --rm --no-deps rauthy-config
+docker compose -p notes-dev run --rm --no-deps rauthy validate-config -p /config/config.toml
+docker compose -p notes-dev up -d --no-deps --force-recreate rauthy
+python3 scripts/stand-up.py
+```
+
+The one-off configuration job atomically replaces the generated config in the existing volume and refuses a changed encryption key. The validation command uses the pinned Rauthy executable, not just a TOML parser. Inspect diagnostics privately: they may contain credentials. Stop if validation fails; do not delete volumes or regenerate secrets. For production, use the corresponding production Compose file, environment and project name, and plan a maintenance window. The corrected Rauthy startup and login have not yet been verified against the reported deployment.
 
 ## Native API and externally hosted Rauthy
 
