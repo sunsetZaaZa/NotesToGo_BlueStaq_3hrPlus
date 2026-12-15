@@ -56,7 +56,28 @@ class ProductionTests(unittest.TestCase):
         env=os.environ|VALUES
         def render(**kwargs): return subprocess.run(['bash',str(script)],env=env|kwargs,capture_output=True)
         r=render(); self.assertEqual(r.returncode,0,r.stderr.decode()); target=config/'config.toml'; before=target.read_bytes()
-        parsed=tomllib.loads(before.decode()); self.assertEqual(parsed['server']['trusted_proxies'],['172.30.219.2/32']); self.assertTrue(parsed['server']['proxy_mode']); self.assertEqual(parsed['webauthn']['rp_origin'],'https://id.test-ops.net'); self.assertEqual(parsed['email'],{'smtp_conn_mode':'test'}); self.assertEqual(parsed['user_registration'],{'enable':True,'domain_restriction':['notes.invalid'],'danger_reg_acc_init_immediate':True})
+        parsed=tomllib.loads(before.decode()); self.assertEqual(parsed['server']['trusted_proxies'],['172.30.219.2/32']); self.assertTrue(parsed['server']['proxy_mode']); self.assertEqual(parsed['webauthn']['rp_origin'],'https://id.test-ops.net'); self.assertEqual(parsed['email'],{'smtp_conn_mode':'test'}); self.assertEqual(parsed['user_registration'],{'enable':True,'domain_restriction':['notes.invalid'],'danger_reg_acc_init_immediate':True,'reject_plus_subaddressing':True}); self.assertIs(parsed['user_values']['self_service_email_change_deny'],True)
         self.assertEqual(render().returncode,0); self.assertEqual(before,target.read_bytes()); self.assertNotEqual(render(NOTES_IDENTITY_HOST='other.test-ops.net').returncode,0); self.assertEqual(before,target.read_bytes())
+
+    @unittest.skipUnless(os.name=='posix' and shutil.which('bash'),'Requires Bash on POSIX')
+    def test_render_dev_config_and_repair_existing_volume(self):
+        import tomllib
+        config=self.root/'config'; config.mkdir(); data=self.root/'data'; data.mkdir()
+        source=(p.ROOT/'infrastructure/rauthy/configure.sh').read_text()
+        source=source.replace('/run/secrets/',str(self.secrets)+'/').replace('/config/',str(config)+'/').replace('chmod 0755 /config','chmod 0755 '+str(config)).replace('chown 10001:10001 "$file" /data',':').replace('chmod 0700 /data','chmod 0700 '+str(data))
+        script=self.root/'render-dev.sh'; script.write_text(source)
+        def render(): return subprocess.run(['bash',str(script)],capture_output=True)
+        result=render(); self.assertEqual(result.returncode,0,result.stderr.decode())
+        target=config/'config.toml'; before=target.read_bytes(); parsed=tomllib.loads(before.decode())
+        self.assertEqual(parsed['user_registration'],{'enable':True,'domain_restriction':['notes.invalid'],'danger_reg_acc_init_immediate':True,'reject_plus_subaddressing':True})
+        self.assertIs(parsed['user_values']['self_service_email_change_deny'],True)
+        self.assertEqual(parsed['email'],{'smtp_conn_mode':'test'})
+        self.assertEqual(parsed['server']['pub_url'],'localhost:8081')
+        # Simulate the old persisted configuration without touching its encryption key.
+        target.chmod(0o600)
+        target.write_bytes(before.replace(b'reject_plus_subaddressing = true\n[user_values]\nself_service_email_change_deny = true\n',b''))
+        self.assertEqual(render().returncode,0); self.assertEqual(before,target.read_bytes())
+        (self.secrets/'rauthy_encryption_key').write_bytes(b'B'*43+b'=\n')
+        self.assertNotEqual(render().returncode,0); self.assertEqual(before,target.read_bytes())
 
 if __name__=='__main__': unittest.main()
